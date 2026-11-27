@@ -62,6 +62,10 @@ struct CapturedPhoto: Identifiable {
     let quality: (sharpness: Double, clipped: Double, target: Double)
     let sessionID: String
     var useMask: Bool
+    /// Set only by the operator in the review screen: "this photo really was
+    /// taken from the requested angle". 3D objects need two confirmed,
+    /// different angles before the visitor app may suggest them.
+    var angleConfirmed = false
 
     var hasMask: Bool { maskPNG != nil }
 
@@ -81,7 +85,7 @@ struct CapturedPhoto: Identifiable {
             "frame_id": id.uuidString.replacingOccurrences(of: "-", with: "").lowercased(),
             "profile": profile,
             "requested_view": view.rawValue,
-            "viewpoint_verified": false,
+            "viewpoint_verified": angleConfirmed,
             "target_box": masked ? targetBox : [0.0, 0.0, 1.0, 1.0],
             "quality": [
                 "sharpness": quality.sharpness,

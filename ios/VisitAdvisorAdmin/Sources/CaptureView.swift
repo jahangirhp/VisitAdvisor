@@ -96,7 +96,7 @@ struct CaptureView: View {
                         .resizable().scaledToFill().frame(width: 56, height: 56)
                         .clipShape(RoundedRectangle(cornerRadius: 6))
                         .overlay(alignment: .bottomTrailing) {
-                            if photo.useMask { Image(systemName: "person.crop.square.filled.and.at.rectangle").font(.caption2).padding(2) }
+                            if photo.angleConfirmed { Image(systemName: "checkmark.seal.fill").font(.caption2).foregroundStyle(.green).padding(2) }
                         }
                 }
             }
@@ -182,6 +182,11 @@ struct ReviewSheet: View {
                     HStack(spacing: 8) {
                         labelled("Original (always kept)", photo.preview)
                         if let cutout = photo.cutout { labelled("Background removed", cutout) }
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        Toggle("Taken from: \(photo.view.label)", isOn: $photo.angleConfirmed)
+                        Text("Confirm only if this is really the angle. 3D objects need two confirmed, different angles before the visitor app suggests them.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     if photo.hasMask {
                         Toggle("Use background-removed version for recognition", isOn: $photo.useMask)
