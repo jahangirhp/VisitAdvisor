@@ -304,6 +304,9 @@ struct DiagnosticsView: View {
                     LabeledContent("Search", value: t.searchMs.formatted(.number.precision(.fractionLength(2))))
                     LabeledContent("Verification", value: t.verificationMs.formatted(.number.precision(.fractionLength(1))))
                     LabeledContent("Total", value: t.totalMs.formatted(.number.precision(.fractionLength(1))))
+                    if model.kind == .glasses {
+                        LabeledContent("Best view", value: t.bestZoom == 1 ? "standard frame" : "zoom \(Int(t.bestZoom * 100))% of width")
+                    }
                 }
                 Section("Raw scores (raw cosine / planar geometry)") {
                     ForEach(model.topCandidates, id: \.exhibitID) { candidate in

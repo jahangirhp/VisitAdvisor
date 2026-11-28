@@ -8,6 +8,9 @@ struct CameraFrame: Sendable {
     let id: Int
     let captureTime: Double  // milliseconds, monotonic
     let image: RGBImage
+    /// Extra centre crops from the full-resolution source (glasses only),
+    /// tightest last, each paired with its fraction of the short side.
+    var zooms: [(fraction: Double, image: RGBImage)] = []
 }
 
 /// AVFoundation capture with bounded work: late frames are dropped by

@@ -173,6 +173,15 @@ public enum CameraPreprocessing {
         )
     }
 
+    /// Centre square covering `fraction` of the short side, at the source's own
+    /// resolution (no resampling here; `modelInput` resizes once to 224). Used
+    /// for wide cameras (glasses) where distant exhibits are small in the frame.
+    public static func centreZoom(_ image: RGBImage, fraction: Double) -> RGBImage {
+        let side = max(1, Int((Double(min(image.width, image.height)) * fraction).rounded()))
+        let x0 = (image.width - side) / 2, y0 = (image.height - side) / 2
+        return PillowResample.crop(image, x0: x0, y0: y0, x1: x0 + side, y1: y0 + side)
+    }
+
     /// `max(ImageStat.Stat(image).stddev) < 2` → unreadable frame.
     public static func isUnreadable(_ image: RGBImage) -> Bool {
         let count = Double(image.width * image.height)

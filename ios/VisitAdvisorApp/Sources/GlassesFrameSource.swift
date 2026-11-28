@@ -32,6 +32,9 @@ final class GlassesFrameSource: ObservableObject, FrameSource {
         }
     }
 
+    /// Centre crops checked in addition to the standard frame (fraction of the short side).
+    nonisolated static let zoomFractions: [Double] = [0.55, 0.35]
+
     /// Latest preview image, throttled; shown full screen in place of the phone preview.
     @Published private(set) var preview: UIImage?
     @Published private(set) var streamState: StreamState = .stopped
@@ -171,8 +174,12 @@ final class GlassesFrameSource: ObservableObject, FrameSource {
             work.async {
                 defer { busy.clear() }
                 guard let sample = sampler.admit(), let rgb = Self.rgbImage(from: image) else { return }
+                // The glasses' lens is wide: also look at tighter centre crops,
+                // cut from the full-resolution frame so distant exhibits keep
+                // real detail (35% of 720 px is still ~250 px > 224).
+                let zooms = Self.zoomFractions.map { ($0, CameraPreprocessing.centreZoom(rgb, fraction: $0)) }
                 sampler.yield(CameraFrame(id: sample.id, captureTime: sample.time,
-                                          image: CameraPreprocessing.frame(from: rgb)))
+                                          image: CameraPreprocessing.frame(from: rgb), zooms: zooms))
             }
         }.store(in: streamTokens)
     }

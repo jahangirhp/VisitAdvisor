@@ -79,7 +79,7 @@ final class RecognitionViewModel: ObservableObject {
                     guard !Task.isCancelled else { break }
                     do {
                         let result = try await engine.recognize(
-                            frame: frame.image, frameID: frame.id, captureTime: frame.captureTime)
+                            frame: frame.image, zooms: frame.zooms, frameID: frame.id, captureTime: frame.captureTime)
                         await self?.apply(result)
                     } catch {
                         await self?.interrupt(error.localizedDescription)

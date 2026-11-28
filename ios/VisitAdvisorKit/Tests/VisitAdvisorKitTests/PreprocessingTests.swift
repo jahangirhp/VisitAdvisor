@@ -55,4 +55,17 @@ final class PreprocessingTests: XCTestCase {
         for i in stride(from: 0, to: 192, by: 6) { noisy.pixels[i] = 0 }
         XCTAssertFalse(CameraPreprocessing.isUnreadable(noisy))
     }
+
+    func testCentreZoomKeepsNativeResolutionAndCentre() {
+        // 720x1280 portrait frame whose pixel value encodes its coordinates.
+        var pixels = [UInt8](repeating: 0, count: 720 * 1280 * 3)
+        for y in 0..<1280 { for x in 0..<720 { pixels[(y * 720 + x) * 3] = UInt8(x % 256); pixels[(y * 720 + x) * 3 + 1] = UInt8(y % 256) } }
+        let image = RGBImage(width: 720, height: 1280, pixels: pixels)
+        let zoom = CameraPreprocessing.centreZoom(image, fraction: 0.35)
+        XCTAssertEqual(zoom.width, 252)
+        XCTAssertEqual(zoom.height, 252)
+        // Top-left of the crop is at ((720-252)/2, (1280-252)/2) = (234, 514).
+        XCTAssertEqual(zoom.pixels[0], UInt8(234 % 256))
+        XCTAssertEqual(zoom.pixels[1], UInt8(514 % 256))
+    }
 }

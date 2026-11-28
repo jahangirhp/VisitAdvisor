@@ -24,6 +24,8 @@ enum SearchProfile: String, CaseIterable, Identifiable, Sendable {
 struct StageTimings: Sendable {
     var preprocessMs = 0.0, proposalMs = 0.0, encoderMs = 0.0, searchMs = 0.0, verificationMs = 0.0, totalMs = 0.0
     var modelCalls = 0
+    /// Which view produced the top candidate: 1.0 = standard frame, else zoom fraction.
+    var bestZoom = 1.0
 }
 
 struct FrameResult: Sendable {
@@ -109,7 +111,8 @@ actor RecognitionEngine {
     }
 
     /// Port of `pipeline.recognize` for one 512x512 frame.
-    func recognize(frame: RGBImage, frameID: Int, captureTime: Double) async throws -> FrameResult {
+    func recognize(frame: RGBImage, zooms: [(fraction: Double, image: RGBImage)] = [],
+                   frameID: Int, captureTime: Double) async throws -> FrameResult {
         let started = Date()
         func elapsed() -> Double { Date().timeIntervalSince(started) * 1000 }
         var timings = StageTimings()
@@ -169,7 +172,47 @@ actor RecognitionEngine {
                 rowScores: rows, index: package.index, box: box, planarEvidence: evidence))
             if budgetExceeded { break }
         }
+        // Zoom crops (glasses): same embedding search on a tighter centre view.
+        // They report the full-frame box, so stability treats them as the same target.
+        var zoomOf: [String: Double] = [:]
+        for zoom in zooms where !budgetExceeded {
+            if elapsed() >= budget { budgetExceeded = true; break }
+            let preprocessStart = Date()
+            let tensor = CameraPreprocessing.modelInput(zoom.image)
+            timings.preprocessMs += Date().timeIntervalSince(preprocessStart) * 1000
+            let encoderStart = Date()
+            let query = try embed(tensor)
+            timings.modelCalls += 1
+            timings.encoderMs += Date().timeIntervalSince(encoderStart) * 1000
+            let searchStart = Date()
+            let rows = try await search.scores(for: query)
+            timings.searchMs += Date().timeIntervalSince(searchStart) * 1000
+            // Planar exhibits still need geometric evidence on this crop.
+            var evidence: [String: PlanarEvidence] = [:]
+            let planar = package.index.exhibits.values.filter { $0.profile == .planar }.map(\.id).sorted()
+            if !planar.isEmpty {
+                let verificationStart = Date()
+                let local = try VAOpenCVBridge.describeRGB(Data(zoom.image.pixels), width: zoom.image.width, height: zoom.image.height)
+                for id in planar {
+                    var best = PlanarEvidence(score: 0, viewIndex: 0)
+                    for (viewIndex, reference) in (referenceFeatures[id] ?? [:]).sorted(by: { $0.key < $1.key }) {
+                        let result = try VAOpenCVBridge.evidence(forQuery: local, reference: reference)
+                        let score = result.score >= 0.4 ? Float(result.score) : 0
+                        if score > best.score { best = PlanarEvidence(score: score, viewIndex: viewIndex) }
+                    }
+                    evidence[id] = best
+                }
+                timings.verificationMs += Date().timeIntervalSince(verificationStart) * 1000
+            }
+            let found = ExhibitRanker.candidates(rowScores: rows, index: package.index, box: .fullFrame, planarEvidence: evidence)
+            let before = ExhibitRanker.merge(perBox, limit: Int.max)
+            for candidate in found where candidate.score > (before.first { $0.exhibitID == candidate.exhibitID }?.score ?? -1) {
+                zoomOf[candidate.exhibitID] = zoom.fraction
+            }
+            perBox.append(found)
+        }
         let candidates = ExhibitRanker.merge(perBox)
+        if let top = candidates.first { timings.bestZoom = zoomOf[top.exhibitID] ?? 1.0 }
         budgetExceeded = budgetExceeded || elapsed() > budget
         timings.totalMs = elapsed()
         return FrameResult(
