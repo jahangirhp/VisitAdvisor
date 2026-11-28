@@ -59,6 +59,10 @@
 	<array>
 		<string>bluetooth-central</string>
 	</array>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>VisitAdvisor listens for a short “yes” or “no” after asking whether to tell an exhibit's story. Audio is not stored.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Your “yes” or “no” answer is recognised on this iPhone to start an exhibit's story.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>VisitAdvisor uses the camera to recognise exhibits. Images are processed on the device and are not uploaded or stored.</string>
 	<key>UILaunchScreen</key>

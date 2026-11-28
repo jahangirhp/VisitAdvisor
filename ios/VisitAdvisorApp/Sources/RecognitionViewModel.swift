@@ -20,6 +20,11 @@ final class RecognitionViewModel: ObservableObject {
     @Published private(set) var state: RecognitionState = .packageUnavailable
     @Published private(set) var lastTimings = StageTimings()
     @Published private(set) var topCandidates: [ExhibitCandidate] = []
+    /// Other exhibits recognised on their own in the current frame.
+    @Published private(set) var alsoInView: [String] = []
+    /// Called once each time a new exhibit becomes the visible result.
+    var onNewExhibit: (@MainActor (ExhibitContent) -> Void)?
+    private var announcedID: String?
     @Published var compute: ComputeProfile = .automatic
     @Published var searchProfile: SearchProfile = .accelerate
 
@@ -40,6 +45,10 @@ final class RecognitionViewModel: ObservableObject {
         self.kind = link == nil ? .phone : kind
         glasses = self.kind == .glasses ? link.map(GlassesFrameSource.init(link:)) : nil
         glasses?.onInterrupted = { [weak self] message in self?.interrupt(message) }
+    }
+
+    func content(for id: String) -> ExhibitContent? {
+        package.flatMap { CatalogContent.exhibit(id, in: $0) }
     }
 
     var exhibitContent: ExhibitContent? {
@@ -120,5 +129,12 @@ final class RecognitionViewModel: ObservableObject {
         } else {
             state = result.decision == .ambiguous ? .ambiguous : .searching
         }
+        if let id = currentExhibitID, id != announcedID, let content = content(for: id) {
+            announcedID = id
+            onNewExhibit?(content)
+        } else if currentExhibitID == nil {
+            announcedID = nil
+        }
+        alsoInView = result.alsoInView.map(\.exhibitID).filter { $0 != currentExhibitID }
     }
 }

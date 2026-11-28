@@ -27,6 +27,8 @@ struct StageTimings: Sendable {
     /// Which view produced the top candidate: 1.0 = standard frame, else zoom fraction.
     var bestZoom = 1.0
     var zoomsChecked = 0
+    var objectsFound = 0
+    var chosenBy = "whole frame"
 }
 
 /// Same test the visitor-facing stability uses: above the floor, ahead of the
@@ -45,6 +47,8 @@ struct FrameResult: Sendable {
     let frameID: Int
     let captureTime: Double
     let candidates: [ExhibitCandidate]
+    /// Other exhibits recognised on their own in the same frame (top candidate each).
+    let alsoInView: [ExhibitCandidate]
     let decision: FrameDecision
     let timings: StageTimings
 }
@@ -65,6 +69,8 @@ enum EngineError: LocalizedError {
 /// a whole session. A new package means a new engine (new generation), so a
 /// prediction never mixes matrices, mappings or models.
 actor RecognitionEngine {
+    /// App-side extension of the server pipeline (see `recognize`).
+    static let appPipelineID = "app-objects-v1"
     let package: VenuePackage
     let context: RecognitionContext
     private let model: MLModel
@@ -125,7 +131,49 @@ actor RecognitionEngine {
         do { return try normalizedQuery(vector, dimension: 384) } catch { throw EngineError.invalidModelOutput }
     }
 
-    /// Port of `pipeline.recognize` for one 512x512 frame.
+    /// Scores one image region: fingerprint, exact search, and SIFT evidence
+    /// for 2D artworks (they score only through geometry).
+    private func score(_ region: RGBImage, box: NormalizedBox, timings: inout StageTimings) async throws -> [ExhibitCandidate] {
+        let preprocessStart = Date()
+        let tensor = CameraPreprocessing.modelInput(region)
+        timings.preprocessMs += Date().timeIntervalSince(preprocessStart) * 1000
+        let encoderStart = Date()
+        let query = try embed(tensor)
+        timings.modelCalls += 1
+        timings.encoderMs += Date().timeIntervalSince(encoderStart) * 1000
+        let searchStart = Date()
+        let rows = try await search.scores(for: query)
+        timings.searchMs += Date().timeIntervalSince(searchStart) * 1000
+        var evidence: [String: PlanarEvidence] = [:]
+        let planar = package.index.exhibits.values.filter { $0.profile == .planar }.map(\.id).sorted()
+        if !planar.isEmpty {
+            let verificationStart = Date()
+            let local = try VAOpenCVBridge.describeRGB(Data(region.pixels), width: region.width, height: region.height)
+            for id in planar {
+                var best = PlanarEvidence(score: 0, viewIndex: 0)
+                for (viewIndex, reference) in (referenceFeatures[id] ?? [:]).sorted(by: { $0.key < $1.key }) {
+                    let result = try VAOpenCVBridge.evidence(forQuery: local, reference: reference)
+                    let score = result.score >= 0.4 ? Float(result.score) : 0
+                    if score > best.score { best = PlanarEvidence(score: score, viewIndex: viewIndex) }
+                }
+                evidence[id] = best
+            }
+            timings.verificationMs += Date().timeIntervalSince(verificationStart) * 1000
+        }
+        return ExhibitRanker.candidates(rowScores: rows, index: package.index, box: box, planarEvidence: evidence)
+    }
+
+    /// Recognition for one 512x512 frame.
+    ///
+    /// Server pipeline (`pipelineContractID`): whole frame (+ OpenCV proposals
+    /// when the policy enables them), one ranking for the whole frame.
+    ///
+    /// App extension (`appPipelineID`): Apple Vision finds up to three separate
+    /// objects; each is fingerprinted and judged on its own (floor and margin
+    /// per object), so two different exhibits in view no longer cancel each
+    /// other out. The visitor's target is the strong object nearest the centre;
+    /// other strong objects are reported as "also in view". When no object is
+    /// strong on its own, the whole-frame ranking decides, as on the server.
     func recognize(frame: RGBImage, zooms: [(fraction: Double, image: RGBImage)] = [],
                    frameID: Int, captureTime: Double) async throws -> FrameResult {
         let started = Date()
@@ -135,9 +183,12 @@ actor RecognitionEngine {
         if CameraPreprocessing.isUnreadable(frame) {
             timings.totalMs = elapsed()
             return FrameResult(context: context, frameID: frameID, captureTime: captureTime,
-                               candidates: [], decision: .unreadable, timings: timings)
+                               candidates: [], alsoInView: [], decision: .unreadable, timings: timings)
         }
         let budget = Double(policy.inferenceBudgetMs)
+        var budgetExceeded = false
+
+        // 1. Whole frame (and server proposals when enabled).
         var boxes: [NormalizedBox] = [.fullFrame]
         if policy.objectRegions {
             let proposalStart = Date()
@@ -146,54 +197,34 @@ actor RecognitionEngine {
             boxes += found.map {
                 NormalizedBox(x0: $0[0].floatValue, y0: $0[1].floatValue, x1: $0[2].floatValue, y1: $0[3].floatValue)
             }
-            timings.proposalMs = Date().timeIntervalSince(proposalStart) * 1000
+            timings.proposalMs += Date().timeIntervalSince(proposalStart) * 1000
         }
-        var perBox: [[ExhibitCandidate]] = []
-        var budgetExceeded = false
+        var whole: [[ExhibitCandidate]] = []
         for box in boxes {
             if elapsed() >= budget { budgetExceeded = true; break }
-            let preprocessStart = Date()
             let region = box == .fullFrame ? frame : CameraPreprocessing.crop(frame, box: box)
-            let tensor = CameraPreprocessing.modelInput(region)
-            timings.preprocessMs += Date().timeIntervalSince(preprocessStart) * 1000
-            let encoderStart = Date()
-            let query = try embed(tensor)
-            timings.modelCalls += 1
-            timings.encoderMs += Date().timeIntervalSince(encoderStart) * 1000
-            if elapsed() >= budget { budgetExceeded = true; break }
-            let searchStart = Date()
-            let rows = try await search.scores(for: query)
-            timings.searchMs += Date().timeIntervalSince(searchStart) * 1000
-
-            // Planar exhibits score only through SIFT/homography on this region.
-            let verificationStart = Date()
-            var evidence: [String: PlanarEvidence] = [:]
-            let planar = package.index.exhibits.values.filter { $0.profile == .planar }.map(\.id).sorted()
-            if !planar.isEmpty {
-                let local = try VAOpenCVBridge.describeRGB(Data(region.pixels), width: region.width, height: region.height)
-                for id in planar {
-                    if elapsed() >= budget { budgetExceeded = true; break }
-                    var best = PlanarEvidence(score: 0, viewIndex: 0)
-                    for (viewIndex, reference) in (referenceFeatures[id] ?? [:]).sorted(by: { $0.key < $1.key }) {
-                        let result = try VAOpenCVBridge.evidence(forQuery: local, reference: reference)
-                        let score = result.score >= 0.4 ? Float(result.score) : 0
-                        if score > best.score { best = PlanarEvidence(score: score, viewIndex: viewIndex) }
-                    }
-                    evidence[id] = best
-                }
-            }
-            timings.verificationMs += Date().timeIntervalSince(verificationStart) * 1000
-            perBox.append(ExhibitRanker.candidates(
-                rowScores: rows, index: package.index, box: box, planarEvidence: evidence))
-            if budgetExceeded { break }
+            let scored = try await score(region, box: box, timings: &timings)
+            whole.append(scored)
         }
-        // Zoom crops (glasses): same embedding search on a tighter centre view.
-        // They report the full-frame box, so stability treats them as the same target.
-        // Skip them when the standard frame already matches strongly; while a
-        // zoom level keeps matching, check only that one.
+
+        // 2. Separate objects (Apple Vision), each judged on its own.
+        let regionStart = Date()
+        let objectBoxes = ObjectRegions.find(in: frame)
+        timings.proposalMs += Date().timeIntervalSince(regionStart) * 1000
+        var perObject: [[ExhibitCandidate]] = []
+        for box in objectBoxes {
+            if elapsed() >= budget { budgetExceeded = true; break }
+            let scored = try await score(CameraPreprocessing.crop(frame, box: box), box: box, timings: &timings)
+            perObject.append(ExhibitRanker.merge([scored]))
+        }
+        timings.objectsFound = objectBoxes.count
+        let strongObjects = perObject.filter { isStrong($0, policy: policy) }
+            .sorted { distanceToCentre($0[0].box) < distanceToCentre($1[0].box) }
+
+        // 3. Glasses zoom crops, only when nothing is strong yet.
         var zoomOf: [String: Double] = [:]
         var zoomsToRun = zooms
-        if isStrong(ExhibitRanker.merge(perBox), policy: policy) {
+        if !strongObjects.isEmpty || isStrong(ExhibitRanker.merge(whole), policy: policy) {
             zoomsToRun = []
             lockedZoom = nil
         } else if let locked = lockedZoom, let zoom = zooms.first(where: { $0.fraction == locked }) {
@@ -201,45 +232,32 @@ actor RecognitionEngine {
         }
         for zoom in zoomsToRun where !budgetExceeded {
             if elapsed() >= budget { budgetExceeded = true; break }
-            let preprocessStart = Date()
-            let tensor = CameraPreprocessing.modelInput(zoom.image)
-            timings.preprocessMs += Date().timeIntervalSince(preprocessStart) * 1000
-            let encoderStart = Date()
-            let query = try embed(tensor)
-            timings.modelCalls += 1
-            timings.encoderMs += Date().timeIntervalSince(encoderStart) * 1000
-            let searchStart = Date()
-            let rows = try await search.scores(for: query)
-            timings.searchMs += Date().timeIntervalSince(searchStart) * 1000
-            // Planar exhibits still need geometric evidence on this crop.
-            var evidence: [String: PlanarEvidence] = [:]
-            let planar = package.index.exhibits.values.filter { $0.profile == .planar }.map(\.id).sorted()
-            if !planar.isEmpty {
-                let verificationStart = Date()
-                let local = try VAOpenCVBridge.describeRGB(Data(zoom.image.pixels), width: zoom.image.width, height: zoom.image.height)
-                for id in planar {
-                    var best = PlanarEvidence(score: 0, viewIndex: 0)
-                    for (viewIndex, reference) in (referenceFeatures[id] ?? [:]).sorted(by: { $0.key < $1.key }) {
-                        let result = try VAOpenCVBridge.evidence(forQuery: local, reference: reference)
-                        let score = result.score >= 0.4 ? Float(result.score) : 0
-                        if score > best.score { best = PlanarEvidence(score: score, viewIndex: viewIndex) }
-                    }
-                    evidence[id] = best
-                }
-                timings.verificationMs += Date().timeIntervalSince(verificationStart) * 1000
-            }
-            let found = ExhibitRanker.candidates(rowScores: rows, index: package.index, box: .fullFrame, planarEvidence: evidence)
-            let before = ExhibitRanker.merge(perBox, limit: Int.max)
+            let found = try await score(zoom.image, box: .fullFrame, timings: &timings)
+            let before = ExhibitRanker.merge(whole, limit: Int.max)
             for candidate in found where candidate.score > (before.first { $0.exhibitID == candidate.exhibitID }?.score ?? -1) {
                 zoomOf[candidate.exhibitID] = zoom.fraction
             }
-            perBox.append(found)
+            whole.append(found)
         }
-        let candidates = ExhibitRanker.merge(perBox)
+
+        // 4. Choose the target.
+        let wholeRanking = ExhibitRanker.merge(whole)
+        var candidates: [ExhibitCandidate]
+        var alsoInView: [ExhibitCandidate] = []
+        if let target = strongObjects.first {
+            candidates = target
+            var seen: Set<String> = [target[0].exhibitID]
+            for other in strongObjects.dropFirst() where seen.insert(other[0].exhibitID).inserted {
+                alsoInView.append(other[0])
+            }
+            timings.chosenBy = "object"
+        } else {
+            candidates = wholeRanking
+            timings.chosenBy = "whole frame"
+        }
         if let top = candidates.first { timings.bestZoom = zoomOf[top.exhibitID] ?? 1.0 }
         if !zooms.isEmpty {
-            // Keep the winning zoom only while it gives a strong match; otherwise
-            // the next frame checks every zoom again.
+            // Keep the winning zoom only while it gives a strong match.
             lockedZoom = isStrong(candidates, policy: policy) && timings.bestZoom < 1 ? timings.bestZoom : nil
         }
         budgetExceeded = budgetExceeded || elapsed() > budget
@@ -247,6 +265,12 @@ actor RecognitionEngine {
         timings.zoomsChecked = zoomsToRun.count
         return FrameResult(
             context: context, frameID: frameID, captureTime: captureTime, candidates: candidates,
+            alsoInView: alsoInView,
             decision: decide(candidates, policy: policy, budgetExceeded: budgetExceeded), timings: timings)
+    }
+
+    private func distanceToCentre(_ box: NormalizedBox) -> Float {
+        let x = (box.x0 + box.x1) / 2 - 0.5, y = (box.y0 + box.y1) / 2 - 0.5
+        return (x * x + y * y).squareRoot()
     }
 }

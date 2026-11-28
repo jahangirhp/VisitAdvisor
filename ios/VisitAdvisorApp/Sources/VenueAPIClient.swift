@@ -24,6 +24,11 @@ enum APIError: LocalizedError {
 /// Talks only to the VisitAdvisor backend; never to MongoDB.
 struct VenueAPIClient: Sendable {
     let baseURL: URL
+
+    static var configuredBaseURL: URL {
+        (Bundle.main.object(forInfoDictionaryKey: "VisitAdvisorAPIBaseURL") as? String)
+            .flatMap(URL.init(string:)) ?? URL(string: "https://visitadvisor-api-t4ckjib5aq-ez.a.run.app")!
+    }
     var session: URLSession = .shared
 
     private func get(_ path: String, headers: [String: String] = [:]) async throws -> (Data, HTTPURLResponse) {
@@ -64,5 +69,26 @@ struct VenueAPIClient: Sendable {
         guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
         guard http.statusCode == 200 else { throw APIError.http(http.statusCode, nil) }
         return location
+    }
+
+    /// Prepared visitor text (introduction + story) for narration. Online only;
+    /// returns nil when offline, not prepared, or the references changed.
+    func story(objectID: String, venueID: String, referenceVersion: String) async -> String? {
+        struct Text: Decodable { let text: String }
+        struct Content: Decodable { let introduction: Text?; let story: Text?; let history: Text? }
+        struct Experience: Decodable { let content: Content }
+        var components = URLComponents(url: baseURL.appending(path: "live/objects/\(objectID)/experience"),
+                                       resolvingAgainstBaseURL: false)!
+        components.queryItems = [URLQueryItem(name: "location_id", value: venueID),
+                                 URLQueryItem(name: "reference_version", value: referenceVersion)]
+        var request = URLRequest(url: components.url!)
+        request.timeoutInterval = 4
+        guard let (data, response) = try? await session.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let experience = try? JSONDecoder().decode(Experience.self, from: data)
+        else { return nil }
+        let parts = [experience.content.introduction, experience.content.story ?? experience.content.history]
+            .compactMap { $0?.text }
+        return parts.isEmpty ? nil : parts.joined(separator: " ")
     }
 }

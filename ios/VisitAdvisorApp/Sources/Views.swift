@@ -49,6 +49,7 @@ struct VenueListView: View {
         }
         .navigationTitle("Venues")
         .toolbar {
+            NavigationLink { NarratorSettingsView() } label: { Image(systemName: "speaker.wave.2") }
             NavigationLink { GlassesSettingsView() } label: { GlassesToolbarIcon() }
         }
         .navigationDestination(for: Venue.self) { VenueView(venue: $0) }
@@ -169,6 +170,9 @@ struct CameraScreen: View {
     @Environment(\.dismiss) private var dismiss
     @State private var showingDetail = false
     @State private var showingDiagnostics = false
+    @State private var showingNarrator = false
+    @State private var otherExhibit: ExhibitContent?
+    @StateObject private var narrator = Narrator()
 
     init(package: VenuePackage, kind: FrameSourceKind, link: GlassesLink) {
         self.package = package
@@ -197,17 +201,39 @@ struct CameraScreen: View {
                 HStack {
                     Button { dismiss() } label: { Image(systemName: "xmark.circle.fill").font(.title) }
                     Spacer()
+                    Button { showingNarrator = true } label: { Image(systemName: "speaker.wave.2.circle").font(.title2) }
                     Button { showingDiagnostics = true } label: { Image(systemName: "gauge").font(.title2) }
                 }
                 .foregroundStyle(.white)
                 .padding()
                 Spacer()
-                ResultCard(state: model.state, content: model.exhibitContent) { showingDetail = true }
-                    .padding()
+                NarratorBar(narrator: narrator, name: model.exhibitContent?.name)
+                    .padding(.horizontal)
+                ResultCard(state: model.state, content: model.exhibitContent,
+                           open: { showingDetail = true },
+                           tell: { if let content = model.exhibitContent { narrator.tellNow(content) } })
+                    .padding(.horizontal)
+                if !model.alsoInView.isEmpty {
+                    AlsoInViewRow(ids: model.alsoInView, name: { model.content(for: $0)?.name ?? "Object" }) { id in
+                        otherExhibit = model.content(for: id)
+                    }
+                    .padding(.horizontal)
+                }
+                Spacer().frame(height: 12)
             }
         }
-        .task { await model.start(package: package) }
-        .onDisappear { model.stop() }
+        .task {
+            let client = VenueAPIClient(baseURL: VenueAPIClient.configuredBaseURL)
+            let venueID = package.manifest.venueID, version = package.manifest.packageVersion
+            narrator.storyProvider = { exhibit in
+                await client.story(objectID: exhibit.id, venueID: venueID, referenceVersion: version)
+            }
+            model.onNewExhibit = { [weak narrator] in narrator?.exhibitRecognised($0) }
+            await model.start(package: package)
+        }
+        .onDisappear { model.stop(); narrator.stop() }
+        .sheet(item: $otherExhibit) { ExhibitDetailView(content: $0) }
+        .sheet(isPresented: $showingNarrator) { NavigationStack { NarratorSettingsView() } }
         .sheet(isPresented: $showingDetail) {
             if let content = model.exhibitContent { ExhibitDetailView(content: content) }
         }
@@ -219,6 +245,7 @@ struct ResultCard: View {
     let state: RecognitionState
     let content: ExhibitContent?
     let open: () -> Void
+    var tell: () -> Void = {}
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -234,7 +261,11 @@ struct ResultCard: View {
                         .font(.caption).foregroundStyle(.secondary)
                     Text(content.name).font(.headline)
                     if let creator = content.creator { Text(creator).font(.subheadline) }
-                    Button("Show details", action: open)
+                    HStack {
+                        Button("Show details", action: open)
+                        Spacer()
+                        Button(action: tell) { Label("Tell the story", systemImage: "speaker.wave.2") }
+                    }
                 }
             }
         }
@@ -284,7 +315,7 @@ struct DiagnosticsView: View {
             Form {
                 Section("Package") {
                     LabeledContent("Version", value: String(package.manifest.packageVersion.prefix(12)))
-                    LabeledContent("Pipeline", value: package.manifest.pipelineContractID)
+                    LabeledContent("Pipeline", value: package.manifest.pipelineContractID + " + " + RecognitionEngine.appPipelineID)
                     LabeledContent("Policy", value: package.policy.calibrated ? "calibrated" : "uncalibrated preview")
                     LabeledContent("References", value: "\(package.matrix.rows) vectors / \(package.manifest.exhibitCount) exhibits")
                 }
@@ -304,6 +335,8 @@ struct DiagnosticsView: View {
                     LabeledContent("Search", value: t.searchMs.formatted(.number.precision(.fractionLength(2))))
                     LabeledContent("Verification", value: t.verificationMs.formatted(.number.precision(.fractionLength(1))))
                     LabeledContent("Total", value: t.totalMs.formatted(.number.precision(.fractionLength(1))))
+                    LabeledContent("Objects found", value: "\(t.objectsFound)")
+                    LabeledContent("Result from", value: t.chosenBy)
                     if model.kind == .glasses {
                         LabeledContent("Best view", value: t.bestZoom == 1 ? "standard frame" : "zoom \(Int(t.bestZoom * 100))% of width")
                         LabeledContent("Zoom crops checked", value: "\(t.zoomsChecked) of \(GlassesFrameSource.zoomFractions.count)")
@@ -439,5 +472,61 @@ struct GlassesStatusRow: View {
             Text(glasses.readiness.title).font(.subheadline)
         }
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// Narrator prompt: "Hear the story?" with Tell me / Not now, listening
+/// feedback, and Stop while telling.
+struct NarratorBar: View {
+    @ObservedObject var narrator: Narrator
+    let name: String?
+
+    var body: some View {
+        switch narrator.phase {
+        case .idle:
+            EmptyView()
+        case .asking, .listening:
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Hear the story of \(name ?? "this object")?").font(.headline)
+                if case .listening = narrator.phase {
+                    Label(narrator.heard.isEmpty ? "Listening… say “yes” or “no”" : "“\(narrator.heard)”", systemImage: "mic.fill")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                HStack {
+                    Button("Tell me") { narrator.accept() }.buttonStyle(.borderedProminent)
+                    Button("Not now") { narrator.stop() }.buttonStyle(.bordered)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding()
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+        case .telling:
+            HStack {
+                Label("Telling the story…", systemImage: "speaker.wave.2.fill")
+                Spacer()
+                Button("Stop") { narrator.stop() }.buttonStyle(.bordered)
+            }
+            .padding()
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+        }
+    }
+}
+
+/// Other exhibits recognised on their own in the same view.
+struct AlsoInViewRow: View {
+    let ids: [String]
+    let name: (String) -> String
+    let open: (String) -> Void
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack {
+                Text("Also in view:").font(.caption).foregroundStyle(.white)
+                ForEach(ids, id: \.self) { id in
+                    Button(name(id)) { open(id) }
+                        .font(.caption).buttonStyle(.bordered).tint(.white)
+                }
+            }
+        }
     }
 }

@@ -134,3 +134,29 @@ Server requirement: uploading `device-mask` photos needs the server change in
 `app/modules/admin/capture.py` (same branch) to be deployed. Without it, the
 server rejects them with "Capture details are invalid"; turning the cut-out
 off for a photo uploads it as a full photo, which works on the current server.
+
+## Several objects in view (app pipeline `app-objects-v1`)
+
+Besides the server's whole-frame ranking, the app uses Apple Vision to find up
+to three separate objects in each frame and judges each one on its own (0.55
+floor and 0.04 margin per object). The visitor's target is the strong object
+nearest the centre; other strong objects appear as "Also in view" chips. If
+no single object is strong, the whole-frame ranking decides, exactly as on the
+server. This is an app-side rule change, labelled in Diagnostics.
+
+## Narrator
+
+Speaker icon (venue list or scan screen) → Narrator settings:
+
+- **Off / Ask first / Tell automatically.**
+- **Ask first:** sound → the exhibit's name → "Would you like to hear its
+  story?" Answer "yes" or "no" (on-device speech recognition; English, Dutch
+  and a few other yes/no words), or tap Tell me / Not now.
+- **Tell automatically:** sound, then the story straight away.
+- Language, voice, speed, test button, sound on/off.
+
+With Ray-Ban Meta glasses connected over Bluetooth, the sound and voice play on
+the glasses and the answer is heard through their microphone. The story is the
+prepared visitor text (introduction + story) when online, otherwise the
+offline description. The same exhibit is not announced again within 5 minutes.
+"Tell the story" on the result card plays it on demand in any mode.
