@@ -306,6 +306,7 @@ struct DiagnosticsView: View {
                     LabeledContent("Total", value: t.totalMs.formatted(.number.precision(.fractionLength(1))))
                     if model.kind == .glasses {
                         LabeledContent("Best view", value: t.bestZoom == 1 ? "standard frame" : "zoom \(Int(t.bestZoom * 100))% of width")
+                        LabeledContent("Zoom crops checked", value: "\(t.zoomsChecked) of \(GlassesFrameSource.zoomFractions.count)")
                     }
                 }
                 Section("Raw scores (raw cosine / planar geometry)") {

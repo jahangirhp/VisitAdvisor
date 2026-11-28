@@ -26,6 +26,18 @@ struct StageTimings: Sendable {
     var modelCalls = 0
     /// Which view produced the top candidate: 1.0 = standard frame, else zoom fraction.
     var bestZoom = 1.0
+    var zoomsChecked = 0
+}
+
+/// Same test the visitor-facing stability uses: above the floor, ahead of the
+/// runner-up by the margin, and the exhibit's reference coverage is ready.
+func isStrong(_ candidates: [ExhibitCandidate], policy: DecisionPolicy) -> Bool {
+    guard let first = candidates.first, first.coverageReady else { return false }
+    let profile = policy.profiles[first.profile.rawValue]
+    guard profile?.enabled != false else { return false }
+    let second = candidates.count > 1 ? candidates[1].score : 0
+    return first.score >= (profile?.floor ?? policy.candidateFloor)
+        && first.score - second >= (profile?.margin ?? policy.candidateMargin)
 }
 
 struct FrameResult: Sendable {
@@ -58,6 +70,9 @@ actor RecognitionEngine {
     private let model: MLModel
     private let search: any VectorSearchBackend
     private var referenceFeatures: [String: [Int: VALocalFeatures]] = [:]
+    /// Zoom level that last produced a strong match; while it keeps matching,
+    /// only that zoom is checked.
+    private var lockedZoom: Double?
 
     init(package: VenuePackage, context: RecognitionContext,
          compute: ComputeProfile = .automatic, searchProfile: SearchProfile = .accelerate) throws {
@@ -174,8 +189,17 @@ actor RecognitionEngine {
         }
         // Zoom crops (glasses): same embedding search on a tighter centre view.
         // They report the full-frame box, so stability treats them as the same target.
+        // Skip them when the standard frame already matches strongly; while a
+        // zoom level keeps matching, check only that one.
         var zoomOf: [String: Double] = [:]
-        for zoom in zooms where !budgetExceeded {
+        var zoomsToRun = zooms
+        if isStrong(ExhibitRanker.merge(perBox), policy: policy) {
+            zoomsToRun = []
+            lockedZoom = nil
+        } else if let locked = lockedZoom, let zoom = zooms.first(where: { $0.fraction == locked }) {
+            zoomsToRun = [zoom]
+        }
+        for zoom in zoomsToRun where !budgetExceeded {
             if elapsed() >= budget { budgetExceeded = true; break }
             let preprocessStart = Date()
             let tensor = CameraPreprocessing.modelInput(zoom.image)
@@ -213,8 +237,14 @@ actor RecognitionEngine {
         }
         let candidates = ExhibitRanker.merge(perBox)
         if let top = candidates.first { timings.bestZoom = zoomOf[top.exhibitID] ?? 1.0 }
+        if !zooms.isEmpty {
+            // Keep the winning zoom only while it gives a strong match; otherwise
+            // the next frame checks every zoom again.
+            lockedZoom = isStrong(candidates, policy: policy) && timings.bestZoom < 1 ? timings.bestZoom : nil
+        }
         budgetExceeded = budgetExceeded || elapsed() > budget
         timings.totalMs = elapsed()
+        timings.zoomsChecked = zoomsToRun.count
         return FrameResult(
             context: context, frameID: frameID, captureTime: captureTime, candidates: candidates,
             decision: decide(candidates, policy: policy, budgetExceeded: budgetExceeded), timings: timings)

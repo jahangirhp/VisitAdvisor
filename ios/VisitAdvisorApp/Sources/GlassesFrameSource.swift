@@ -42,7 +42,7 @@ final class GlassesFrameSource: ObservableObject, FrameSource {
 
     private let link: GlassesLink
     private let configuration: StreamConfiguration
-    private let sampler = FrameSampler(samplesPerSecond: 3)
+    private let sampler = FrameSampler(samplesPerSecond: 5)
     private let previewGate = RateGate(perSecond: 12)
     /// Conversion runs here, never on the SDK's frame callback, so the video
     /// feed keeps flowing; a frame arriving while one is converting is skipped.
@@ -55,8 +55,10 @@ final class GlassesFrameSource: ObservableObject, FrameSource {
 
     init(link: GlassesLink) {
         self.link = link
-        // 720x1280 raw frames at 15 fps; on a weak link the SDK lowers resolution first.
-        self.configuration = StreamConfiguration(videoCodec: .raw, resolution: .high, frameRate: 15)
+        // 720x1280 raw frames at 7 fps: recognition samples 5 per second, so a
+        // faster stream would only cost glasses battery, heat and Wi-Fi. On a
+        // weak link the SDK lowers resolution first.
+        self.configuration = StreamConfiguration(videoCodec: .raw, resolution: .high, frameRate: 7)
     }
 
     func prepare() async throws {

@@ -27,7 +27,7 @@ final class CameraFrameSource: NSObject, AVCaptureVideoDataOutputSampleBufferDel
     private var continuation: AsyncStream<CameraFrame>.Continuation?
     private var lastSample = 0.0
     private var nextID = 0
-    var samplesPerSecond = 3.0
+    var samplesPerSecond = 5.0  // ~30 ms per frame on device; faster lock-on
 
     enum CameraError: LocalizedError {
         case permissionDenied, unavailable
