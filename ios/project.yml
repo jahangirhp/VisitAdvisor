@@ -77,3 +77,18 @@ targets:
       configs:
         Debug:
           SWIFT_OPTIMIZATION_LEVEL: -O
+
+# Shared schemes, so both apps are always in Xcode's scheme menu after `xcodegen`.
+schemes:
+  VisitAdvisor:
+    build:
+      targets:
+        VisitAdvisor: all
+    run:
+      config: Debug
+  VisitAdvisorAdmin:
+    build:
+      targets:
+        VisitAdvisorAdmin: all
+    run:
+      config: Debug
