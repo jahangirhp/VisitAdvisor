@@ -76,8 +76,15 @@ targets:
     platform: iOS
     sources:
       - path: VisitAdvisorAdmin/Sources
+      # Same on-device natural voice as the visitor app.
+      - path: VisitAdvisorApp/Sources/NaturalVoice.swift
       - path: VisitAdvisorAdmin/Resources/Info.plist
         buildPhase: none
+    dependencies:
+      - package: SpeechSwift
+        product: KokoroTTS
+      - package: SpeechSwift
+        product: AudioCommon
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.steeltrace.visitadvisor.admin

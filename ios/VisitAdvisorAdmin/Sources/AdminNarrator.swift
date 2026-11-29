@@ -1,14 +1,25 @@
 import AVFoundation
 import SwiftUI
 
+/// Which voice the admin narrator uses: "system" (iPhone voice) or a
+/// natural AI voice id from `NaturalVoices`.
+enum AdminVoice {
+    static let key = "admin.voice"
+    static let system = "system"
+    static var current: String { UserDefaults.standard.string(forKey: key) ?? system }
+}
+
 /// Reads an object's details aloud, as a visitor would hear them, so staff
-/// can check names, pronunciation and text. Uses the most natural installed
+/// can check names, pronunciation and text. Uses the natural AI voice when
+/// chosen (loading it first if needed), otherwise the most natural installed
 /// iPhone voice (Premium, then Enhanced).
 @MainActor
 final class AdminNarrator: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     @Published private(set) var speaking = false
     @Published private(set) var preparing = false
     private let synthesizer = AVSpeechSynthesizer()
+    private let naturalPlayer = NaturalSpeechPlayer()
+    private var naturalTask: Task<Void, Never>?
 
     override init() {
         super.init()
@@ -29,16 +40,35 @@ final class AdminNarrator: NSObject, ObservableObject, AVSpeechSynthesizerDelega
         } else {
             parts.append("There is no description yet.")
         }
+        let text = parts.joined(separator: " ")
+        let voice = AdminVoice.current
+        let natural = NaturalVoice.shared
+        if voice != AdminVoice.system, natural.isDownloaded, !natural.isReady {
+            await natural.prepare()  // first use after launch: load the model
+        }
         preparing = false
-        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio)
-        try? AVAudioSession.sharedInstance().setActive(true)
-        let utterance = AVSpeechUtterance(string: parts.joined(separator: " "))
+        await Task.detached {
+            try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio)
+            try? AVAudioSession.sharedInstance().setActive(true)
+        }.value
+        if voice != AdminVoice.system, natural.isReady {
+            speaking = true
+            naturalTask = Task {
+                try? await naturalPlayer.speak(text, voice: voice, speed: 1.0)
+                if !Task.isCancelled { speaking = false }
+            }
+            return
+        }
+        let utterance = AVSpeechUtterance(string: text)
         utterance.voice = Self.bestVoice
         speaking = true
         synthesizer.speak(utterance)
     }
 
     func stop() {
+        naturalTask?.cancel()
+        naturalTask = nil
+        naturalPlayer.stop()
         if synthesizer.isSpeaking { synthesizer.stopSpeaking(at: .immediate) }
         speaking = false
     }
@@ -55,6 +85,41 @@ final class AdminNarrator: NSObject, ObservableObject, AVSpeechSynthesizerDelega
 
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
         Task { @MainActor in self.speaking = false }
+    }
+}
+
+/// Narrator voice for the admin app: iPhone voice or a natural AI voice
+/// (the same on-device model visitors get; downloaded once, works offline).
+struct AdminVoiceSettingsView: View {
+    @AppStorage(AdminVoice.key) private var voice = AdminVoice.system
+    @ObservedObject private var natural = NaturalVoice.shared
+    @State private var tester = NaturalSpeechPlayer()
+
+    var body: some View {
+        Form {
+            Section {
+                Picker("Voice", selection: $voice) {
+                    Text("iPhone voice").tag(AdminVoice.system)
+                    ForEach(NaturalVoices.all, id: \.id) { Text("AI: \($0.label)").tag($0.id) }
+                }
+            } footer: {
+                Text("AI voices are English only and sound like the visitor app's natural voice.")
+            }
+            if voice != AdminVoice.system {
+                Section("Natural AI voice") {
+                    NaturalVoiceStatusView()
+                    if natural.isReady {
+                        Button("Test voice") {
+                            tester.stop()
+                            let id = voice
+                            Task { try? await tester.speak("This is how your museum guide will sound.", voice: id, speed: 1.0) }
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle("Narrator voice")
+        .onDisappear { tester.stop() }
     }
 }
 

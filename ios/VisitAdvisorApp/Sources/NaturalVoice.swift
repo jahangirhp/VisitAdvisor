@@ -1,6 +1,7 @@
 import AVFoundation
 import CoreML
 import Foundation
+import SwiftUI
 import AudioCommon
 import KokoroTTS
 
@@ -55,13 +56,6 @@ final class NaturalVoice: ObservableObject {
     }
 
     var isReady: Bool { state == .ready }
-
-    /// Called at app launch: loads the voice in the background (low priority)
-    /// when it is downloaded and chosen, so it is ready before a visit starts.
-    func preloadIfChosen() {
-        guard NarratorSettings.useNaturalVoice, isDownloaded, engine == nil else { return }
-        Task(priority: .utility) { await prepare() }
-    }
 
     /// Downloads (first time) and loads the model.
     func prepare() async {
@@ -223,5 +217,66 @@ final class NaturalSpeechPlayer: @unchecked Sendable {  // used from the narrato
         let (finished, signal) = AsyncStream<Void>.makeStream()
         player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { _ in signal.finish() }
         return Task { for await _ in finished {} }
+    }
+}
+
+/// Download / load / ready status of the natural voice, with Cancel and
+/// Remove. Shared by the visitor app's narrator settings and the admin app.
+struct NaturalVoiceStatusView: View {
+    @ObservedObject private var natural = NaturalVoice.shared
+
+    var body: some View {
+        switch natural.state {
+        case .notDownloaded:
+            Button { Task { await natural.prepare() } } label: { Label("Download natural voice (one-time, a few hundred MB)", systemImage: "arrow.down.circle") }
+        case .downloading(let fraction):
+            VStack(alignment: .leading, spacing: 6) {
+                ProgressView(value: fraction) {
+                    // Above ~70% the files are downloaded and the model is being
+                    // prepared on this iPhone, which can take a few minutes.
+                    Text(fraction < 0.7 ? "Downloading natural voice… \(Int(fraction * 100))%"
+                         : "Preparing the voice on this iPhone… \(Int(fraction * 100))%")
+                        .font(.caption)
+                }
+                if let started = natural.loadStarted {
+                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                        Text("\(natural.stage.isEmpty ? "Working" : natural.stage) · \(Int(context.date.timeIntervalSince(started))) s")
+                            .font(.caption2).foregroundStyle(.secondary).monospacedDigit()
+                    }
+                }
+                Button("Cancel", role: .cancel) { natural.cancel() }.font(.caption)
+            }
+        case .downloaded:
+            HStack {
+                Label("Downloaded", systemImage: "checkmark.circle").foregroundStyle(.green)
+                Spacer()
+                Button("Load now") { Task { await natural.prepare() } }
+            }
+            removeButton
+        case .loading:
+            HStack {
+                ProgressView()
+                if let started = natural.loadStarted {
+                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                        Text("Loading natural voice… \(Int(context.date.timeIntervalSince(started))) s").font(.caption).monospacedDigit()
+                    }
+                } else {
+                    Text("Loading natural voice…").font(.caption)
+                }
+                Spacer()
+                Button("Cancel") { natural.cancel() }.font(.caption)
+            }
+        case .ready:
+            Label(natural.lastLoadSeconds.map { "Ready, works offline (loaded in \(Int($0.rounded())) s)" } ?? "Ready, works offline",
+                  systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+            removeButton
+        case .failed(let message):
+            Text(message).foregroundStyle(.orange).font(.caption)
+            Button("Try again") { Task { await natural.prepare() } }
+        }
+    }
+
+    private var removeButton: some View {
+        Button("Remove natural voice", role: .destructive) { natural.remove() }
     }
 }

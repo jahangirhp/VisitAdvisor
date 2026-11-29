@@ -104,7 +104,12 @@ struct VenuesView: View {
         }
         .navigationTitle("Venues")
         .navigationDestination(for: AdminVenue.self) { ObjectsView(api: api, venue: $0) }
-        .toolbar { Button("Lock") { session.lock() } }
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                NavigationLink { AdminVoiceSettingsView() } label: { Label("Narrator voice", systemImage: "speaker.wave.2") }
+            }
+            ToolbarItem(placement: .topBarTrailing) { Button("Lock") { session.lock() } }
+        }
         .task { await load() }
         .refreshable { await load() }
     }
