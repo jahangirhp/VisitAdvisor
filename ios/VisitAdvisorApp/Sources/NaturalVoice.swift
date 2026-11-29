@@ -87,6 +87,13 @@ final class NaturalVoice: ObservableObject {
             // Detached: loading compiles the model for the Neural Engine and runs
             // a warm-up sentence. It must never run on the main thread, whatever
             // isolation the library's async functions inherit.
+            // The library fetches large files as 16 parallel 8 MB ranges and
+            // gives up on a stalled attempt only after 5 minutes. On phone
+            // Wi-Fi that stalls part-way (seen at 28%); fewer ranges and a
+            // 1-minute stall limit make it recover quickly. Each retry resumes
+            // from the chunks already saved.
+            setenv("HF_DOWNLOAD_RANGE_CONCURRENCY", "4", 1)
+            setenv("HF_DOWNLOAD_STALL_TIMEOUT", "60", 1)
             let task = Task.detached(priority: .userInitiated) {
                 // CPU only: on device the GPU compiler (MPSGraph) rejects one of
                 // this model's transpose ops ("axes in perm tensor must be
@@ -94,9 +101,10 @@ final class NaturalVoice: ObservableObject {
                 // back to the GPU for that op and fails the same way.
                 // Failed attempts are retried by the library (5/15/30/60 s);
                 // show them instead of looking frozen.
-                let options = DownloadOptions(onRetry: { event in
+                let options = DownloadOptions(retryDelaysSeconds: [5, 10, 20, 30, 60, 60, 60, 60, 60], onRetry: { event in
                     let wait = event.retryInSeconds.map { ", retrying in \($0) s" } ?? ""
-                    let text = "Network problem (attempt \(event.attempt) of \(event.maxAttempts))\(wait)"
+                    let reason = String(event.error.localizedDescription.prefix(80))
+                    let text = "Network problem (attempt \(event.attempt) of \(event.maxAttempts))\(wait): \(reason)"
                     Task { @MainActor in NaturalVoice.shared.stage = text }
                 })
                 return try await KokoroTTSModel.fromPretrained(
@@ -120,7 +128,9 @@ final class NaturalVoice: ObservableObject {
             state = .ready
         } catch {
             guard current == attempt else { return }
-            state = .failed(offline ? "The natural voice could not be loaded." : "Download failed. Check the internet connection and try again.")
+            let reason = String(error.localizedDescription.prefix(160))
+            state = .failed(offline ? "The natural voice could not be loaded. \(reason)"
+                                    : "Download failed: \(reason). Try again; it continues where it stopped.")
         }
     }
 
