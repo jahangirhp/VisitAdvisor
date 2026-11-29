@@ -316,8 +316,9 @@ final class Narrator: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
         return data
     }()
 
-    private func speak(_ text: String) async {
+    private func speak(_ raw: String) async {
         guard !Task.isCancelled else { return }
+        let text = SpeechText.clean(raw)
         await prepareAudio()
         lastSpoken = text
         if NarratorSettings.useNaturalVoice, NaturalVoice.shared.isReady {

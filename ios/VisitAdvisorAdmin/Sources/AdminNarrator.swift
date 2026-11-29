@@ -40,7 +40,7 @@ final class AdminNarrator: NSObject, ObservableObject, AVSpeechSynthesizerDelega
         } else {
             parts.append("There is no description yet.")
         }
-        let text = parts.joined(separator: " ")
+        let text = SpeechText.clean(parts.joined(separator: " "))
         let voice = AdminVoice.current
         let natural = NaturalVoice.shared
         if voice != AdminVoice.system, natural.isDownloaded, !natural.isReady {

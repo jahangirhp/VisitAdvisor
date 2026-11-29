@@ -6,6 +6,37 @@ import UIKit
 import AudioCommon
 import KokoroTTS
 
+/// Text as it should be spoken. Stories can contain formatting from the
+/// content writer (Markdown `**bold**`, bullets, links, `[1]` citations,
+/// symbols); a voice reads those aloud ("asterisk", "hash", …).
+enum SpeechText {
+    static func clean(_ text: String) -> String {
+        var s = text
+        let replacements: [(String, String)] = [
+            (#"\[([^\]]+)\]\((?:https?://)?[^)]*\)"#, "$1"),   // [text](link) → text
+            (#"https?://\S+"#, ""),                            // bare links
+            (#"\[\d+(?:[,–-]\s*\d+)*\]|【[^】]*】"#, ""),       // [1], [2-3], 【…】 citations
+            (#"(?m)^\s*(?:#{1,6}|[-*•+>]|\d+[.)])\s+"#, ""),   // headings, bullets, quotes, numbered lists
+            (#"[*_`#~|<>^\\{}]+"#, " "),                       // remaining formatting symbols
+            (#"\s*[—–]\s*"#, ", "),                           // dashes read better as a pause
+            ("&", " and "),
+            (#"[ \t]{2,}"#, " "),
+            (#"\s+([,.;:!?])"#, "$1"),
+            (#",\s*,"#, ","),
+        ]
+        for (pattern, template) in replacements {
+            s = s.replacingOccurrences(of: pattern, with: template, options: .regularExpression)
+        }
+        // Lines without final punctuation (headings, list items) end with a pause.
+        s = s.components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+            .map { line in line.last.map { ".!?:;,".contains($0) } == true ? line : line + "." }
+            .joined(separator: " ")
+        return s.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
 /// English voices of Kokoro-82M offered in the settings (id, label).
 enum NaturalVoices {
     static let all: [(id: String, label: String)] = [
