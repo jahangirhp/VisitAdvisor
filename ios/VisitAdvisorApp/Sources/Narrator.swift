@@ -32,8 +32,24 @@ enum NarratorSettings {
     }
     static var language: String { UserDefaults.standard.string(forKey: languageKey) ?? defaultLanguage }
     static var voice: AVSpeechSynthesisVoice? {
-        if let id = UserDefaults.standard.string(forKey: voiceKey), let voice = AVSpeechSynthesisVoice(identifier: id) { return voice }
-        return AVSpeechSynthesisVoice(language: language)
+        if let id = UserDefaults.standard.string(forKey: voiceKey), !id.isEmpty,
+           let voice = AVSpeechSynthesisVoice(identifier: id) { return voice }
+        return bestVoice(for: language)
+    }
+
+    /// The most natural installed voice for a language: Premium, then
+    /// Enhanced, then the default compact voice. Cached; the list is slow.
+    private static var bestVoiceCache: [String: AVSpeechSynthesisVoice] = [:]
+    static func bestVoice(for language: String) -> AVSpeechSynthesisVoice? {
+        if let cached = bestVoiceCache[language] { return cached }
+        let candidates = AVSpeechSynthesisVoice.speechVoices().filter {
+            $0.language == language || $0.language.hasPrefix(language.prefix(2) + "-") && language.count == 2
+        }
+        let exact = candidates.filter { $0.language == language }
+        let best = (exact.isEmpty ? candidates : exact).max { $0.quality.rawValue < $1.quality.rawValue }
+            ?? AVSpeechSynthesisVoice(language: language)
+        if let best { bestVoiceCache[language] = best }
+        return best
     }
 
     /// Cheap on purpose (no voice lookup): it is evaluated whenever a view
@@ -329,9 +345,9 @@ struct NarratorSettingsView: View {
                 }
                 .onChange(of: language) { voiceID = "" }
                 Picker("Voice", selection: $voiceID) {
-                    Text("Default").tag("")
+                    Text("Best available").tag("")
                     ForEach(voices, id: \.identifier) { voice in
-                        Text(voice.quality == .default ? voice.name : "\(voice.name) (enhanced)").tag(voice.identifier)
+                        Text(voice.quality == .premium ? "\(voice.name) (Premium)" : voice.quality == .enhanced ? "\(voice.name) (Enhanced)" : voice.name).tag(voice.identifier)
                     }
                 }
                 VStack(alignment: .leading) {
@@ -350,7 +366,11 @@ struct NarratorSettingsView: View {
             } header: {
                 Text("Voice")
             } footer: {
-                Text("More and better voices: iPhone Settings › Accessibility › Spoken Content › Voices.")
+                if !allVoices.isEmpty, !voices.contains(where: { $0.quality == .premium }) {
+                    Text("For a much more natural voice, download a Premium voice: iPhone Settings › Accessibility › Spoken Content › Voices › \(Locale.current.localizedString(forIdentifier: language) ?? language). It works offline.")
+                } else {
+                    Text("“Best available” uses the most natural installed voice (Premium, then Enhanced).")
+                }
             }
         }
         .navigationTitle("Narrator")
