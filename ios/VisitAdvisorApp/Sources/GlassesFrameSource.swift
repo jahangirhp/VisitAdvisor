@@ -108,7 +108,7 @@ final class GlassesFrameSource: ObservableObject, FrameSource {
         do {
             session = try link.wearables.createSession(deviceSelector: link.deviceSelector)
         } catch {
-            if let error = error as? DeviceSessionError, error == .notRegistered { throw GlassesError.notRegistered }
+            if error == .notRegistered { throw GlassesError.notRegistered }
             throw GlassesError.stream(error.localizedDescription)
         }
         self.session = session

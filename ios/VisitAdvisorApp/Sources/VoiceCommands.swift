@@ -49,12 +49,15 @@ enum VisitAudio {
     static func activateForVoice() throws {
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(.playAndRecord, mode: .voiceChat,
-                                options: [.allowBluetooth, .allowBluetoothA2DP, .defaultToSpeaker, .duckOthers])
+                                options: [.allowBluetoothHFP, .allowBluetoothA2DP, .defaultToSpeaker, .duckOthers])
         try session.setActive(true)
     }
 
+    /// Session changes can block for a while: never on the main thread.
     static func deactivate() {
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        Task.detached(priority: .userInitiated) {
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
     }
 }
 
@@ -101,7 +104,7 @@ final class VoiceCommandListener: ObservableObject {
         guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: language)) ?? SFSpeechRecognizer(),
               recognizer.isAvailable else { throw ListenerError.unavailable }
         self.recognizer = recognizer
-        try VisitAudio.activateForVoice()
+        try await Task.detached(priority: .userInitiated) { try VisitAudio.activateForVoice() }.value
         let input = engine.inputNode
         input.removeTap(onBus: 0)
         // Use the hardware format of the now-active session; a stale or empty

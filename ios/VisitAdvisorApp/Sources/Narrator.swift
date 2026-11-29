@@ -239,11 +239,14 @@ final class Narrator: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
 
     // MARK: Audio
 
-    private func prepareAudio() {
+    /// Session changes can block for a while: done off the main thread.
+    private func prepareAudio() async {
         guard !voiceSessionActive else { return }
-        let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
-        try? session.setActive(true)
+        await Task.detached(priority: .userInitiated) {
+            let session = AVAudioSession.sharedInstance()
+            try? session.setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
+            try? session.setActive(true)
+        }.value
     }
 
     private func release() {
@@ -252,7 +255,7 @@ final class Narrator: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
 
     private func chime() async {
         guard NarratorSettings.chime else { return }
-        prepareAudio()
+        await prepareAudio()
         chimePlayer = try? AVAudioPlayer(data: Self.chimeWAV)
         chimePlayer?.volume = 0.8
         chimePlayer?.play()
@@ -284,7 +287,7 @@ final class Narrator: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
 
     private func speak(_ text: String) async {
         guard !Task.isCancelled else { return }
-        prepareAudio()
+        await prepareAudio()
         lastSpoken = text
         if NarratorSettings.useNaturalVoice, NaturalVoice.shared.isReady {
             do {
