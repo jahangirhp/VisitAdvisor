@@ -91,7 +91,7 @@ final class NaturalVoice: ObservableObject {
     }
 
     /// Splits text into sentences so speaking can start after the first one.
-    static func sentences(_ text: String) -> [String] {
+    nonisolated static func sentences(_ text: String) -> [String] {
         var result: [String] = []
         text.enumerateSubstrings(in: text.startIndex..., options: .bySentences) { sentence, _, _, _ in
             if let sentence = sentence?.trimmingCharacters(in: .whitespacesAndNewlines), !sentence.isEmpty {
