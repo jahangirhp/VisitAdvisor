@@ -2,6 +2,7 @@ import AVFoundation
 import CoreML
 import Foundation
 import SwiftUI
+import UIKit
 import AudioCommon
 import KokoroTTS
 
@@ -75,7 +76,13 @@ final class NaturalVoice: ObservableObject {
         let offline = isDownloaded
         let started = Date()
         loadStarted = started
-        defer { loadStarted = nil }
+        // The download runs in the app, so it pauses when the screen locks:
+        // keep the screen on until it is done.
+        UIApplication.shared.isIdleTimerDisabled = true
+        defer {
+            loadStarted = nil
+            UIApplication.shared.isIdleTimerDisabled = false
+        }
         do {
             // Detached: loading compiles the model for the Neural Engine and runs
             // a warm-up sentence. It must never run on the main thread, whatever
@@ -244,6 +251,8 @@ struct NaturalVoiceStatusView: View {
                             .font(.caption2).foregroundStyle(.secondary).monospacedDigit()
                     }
                 }
+                Text("Keep this app open on Wi-Fi until it finishes; the screen stays on.")
+                    .font(.caption2).foregroundStyle(.secondary)
                 Button("Cancel", role: .cancel) { natural.cancel() }.font(.caption)
             }
         case .downloaded:
