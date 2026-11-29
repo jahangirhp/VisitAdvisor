@@ -131,6 +131,7 @@ def atlas(tmp_path, monkeypatch):
             "objects": [obj, second],
             "sources": sources,
             "visual_references": [record, second_record],
+            "admin_reference_photos": [],
         }.items()
     }
     settings = Settings(
@@ -702,3 +703,37 @@ def test_admin_invalidation_drops_deleted_object_before_freshness_lease_ends(atl
         assert len(sessions) == 1
 
     asyncio.run(run())
+
+
+def test_disabled_objects_and_photos_are_left_out_of_the_camera(atlas):
+    loader, db, _, settings = atlas
+    dynamic = AtlasCameraReferences(
+        db, settings, loader.directory, discover_objects=True
+    )
+    first = asyncio.run(dynamic.get())
+    ids = [o["id"] for o in first.catalog["objects"]]
+    assert len(ids) == 2
+
+    # Disabling an object removes it and changes the reference version.
+    second = db["objects"].rows[1]
+    second["recognition_disabled"] = True
+    dynamic.checked_until = 0
+    without = asyncio.run(dynamic.get())
+    assert [o["id"] for o in without.catalog["objects"]] == [ids[0]]
+    assert without.reference_version != first.reference_version
+    second["recognition_disabled"] = False
+
+    # Disabling the only photo of an object removes that object's views.
+    photo_id = ObjectId()
+    record = db["visual_references"].rows[0]
+    record["views"][0]["reference"]["image_url"] = f"admin-upload:{photo_id}"
+    db["admin_reference_photos"].rows.append(
+        {
+            "_id": photo_id,
+            "location_id": settings.live_camera_location_id,
+            "disabled": True,
+        }
+    )
+    dynamic.checked_until = 0
+    photo_off = asyncio.run(dynamic.get())
+    assert record["object_id"] not in [o["id"] for o in photo_off.catalog["objects"]]

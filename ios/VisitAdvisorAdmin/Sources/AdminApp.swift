@@ -121,6 +121,7 @@ struct ObjectsView: View {
     @State private var error: String?
     @State private var creating = false
     @State private var showGaps = false
+    @State private var deleting: AdminObjectRow?
     @State private var preparing = false
     @State private var package: PreparedPackage?
     @State private var packageError: String?
@@ -157,15 +158,40 @@ struct ObjectsView: View {
             }
             Toggle("Only objects needing photos", isOn: $showGaps)
             ForEach(shown) { object in
-                NavigationLink(value: object) {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(object.name).font(.headline)
-                            Text(object.type.capitalized).font(.caption).foregroundStyle(.secondary)
+                HStack {
+                    NavigationLink(value: object) {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(object.name).font(.headline)
+                                    .foregroundStyle(object.isDisabled ? .secondary : .primary)
+                                HStack(spacing: 6) {
+                                    Text(object.type.capitalized)
+                                    if object.isDisabled { Text("· Disabled").foregroundStyle(.orange) }
+                                }
+                                .font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            PhotoProgress(row: object)
                         }
-                        Spacer()
-                        PhotoProgress(row: object)
                     }
+                    Menu {
+                        Button(object.isDisabled ? "Enable for recognition" : "Disable for recognition",
+                               systemImage: object.isDisabled ? "eye" : "eye.slash") {
+                            Task { await setEnabled(object, enabled: object.isDisabled) }
+                        }
+                        Button("Delete object…", systemImage: "trash", role: .destructive) { deleting = object }
+                    } label: {
+                        Image(systemName: "ellipsis.circle").font(.title3)
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("Actions for \(object.name)")
+                }
+                .swipeActions {
+                    Button("Delete", role: .destructive) { deleting = object }
+                    Button(object.isDisabled ? "Enable" : "Disable") {
+                        Task { await setEnabled(object, enabled: object.isDisabled) }
+                    }
+                    .tint(.orange)
                 }
             }
         }
@@ -178,12 +204,30 @@ struct ObjectsView: View {
         .sheet(isPresented: $creating, onDismiss: { Task { await load() } }) {
             NewObjectView(api: api, venue: venue)
         }
+        .confirmationDialog("Delete \(deleting?.name ?? "this object") and all its photos? This cannot be undone.",
+                            isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
+                            titleVisibility: .visible) {
+            Button("Delete permanently", role: .destructive) {
+                if let object = deleting { Task { await delete(object) } }
+            }
+        }
         .task { await load() }
         .refreshable { await load() }
     }
 
     private func load() async {
         do { objects = try await api.objects(venue: venue.id); error = nil } catch { self.error = error.localizedDescription }
+    }
+
+    private func setEnabled(_ object: AdminObjectRow, enabled: Bool) async {
+        do { try await api.setObjectEnabled(venue: venue.id, object: object.id, enabled: enabled); await load() }
+        catch { self.error = error.localizedDescription }
+    }
+
+    private func delete(_ object: AdminObjectRow) async {
+        deleting = nil
+        do { try await api.deleteObject(venue: venue.id, object: object.id); await load() }
+        catch { self.error = error.localizedDescription }
     }
 
     private func preparePackage() async {
@@ -289,12 +333,16 @@ struct ObjectDetailView: View {
     @State private var capturing = false
     @State private var confirmDelete = false
     @State private var working = false
+    @State private var deletingPhoto: AdminPhoto?
 
     var body: some View {
         List {
             if let error { Text(error).foregroundStyle(.red) }
             if let detail {
                 Section {
+                    Toggle("Used for recognition", isOn: Binding(
+                        get: { !detail.isDisabled },
+                        set: { enabled in Task { await setObjectEnabled(enabled) } }))
                     LabeledContent("Type", value: detail.type.capitalized)
                     LabeledContent("Photos", value: "\(detail.prepared) ready, \(detail.pending) waiting · target \(detail.target)")
                     if detail.pending > 0 {
@@ -305,10 +353,9 @@ struct ObjectDetailView: View {
                 Section("Saved photos") {
                     if detail.photos.isEmpty { Text("No photos yet.").foregroundStyle(.secondary) }
                     ForEach(detail.photos) { photo in
-                        SavedPhotoRow(api: api, venueID: venue.id, objectID: objectID, photo: photo)
-                            .swipeActions {
-                                Button("Delete", role: .destructive) { Task { await deletePhoto(photo) } }
-                            }
+                        SavedPhotoRow(api: api, venueID: venue.id, objectID: objectID, photo: photo,
+                                      toggle: { Task { await setPhotoEnabled(photo, enabled: photo.isDisabled) } },
+                                      delete: { deletingPhoto = photo })
                     }
                 }
                 Section {
@@ -339,12 +386,29 @@ struct ObjectDetailView: View {
                             isPresented: $confirmDelete, titleVisibility: .visible) {
             Button("Delete permanently", role: .destructive) { Task { await deleteObject() } }
         }
+        .confirmationDialog("Delete this photo? It is also removed from recognition. This cannot be undone.",
+                            isPresented: Binding(get: { deletingPhoto != nil }, set: { if !$0 { deletingPhoto = nil } }),
+                            titleVisibility: .visible) {
+            Button("Delete photo", role: .destructive) {
+                if let photo = deletingPhoto { Task { await deletePhoto(photo) } }
+            }
+        }
         .task { await load() }
         .refreshable { await load() }
     }
 
     private func load() async {
         do { detail = try await api.detail(venue: venue.id, object: objectID); error = nil } catch { self.error = error.localizedDescription }
+    }
+
+    private func setObjectEnabled(_ enabled: Bool) async {
+        do { try await api.setObjectEnabled(venue: venue.id, object: objectID, enabled: enabled); await load() }
+        catch { self.error = error.localizedDescription }
+    }
+
+    private func setPhotoEnabled(_ photo: AdminPhoto, enabled: Bool) async {
+        do { try await api.setPhotoEnabled(venue: venue.id, object: objectID, photo: photo.id, enabled: enabled); await load() }
+        catch { self.error = error.localizedDescription }
     }
 
     private func prepare() async {
@@ -354,6 +418,7 @@ struct ObjectDetailView: View {
     }
 
     private func deletePhoto(_ photo: AdminPhoto) async {
+        deletingPhoto = nil
         do { try await api.deletePhoto(venue: venue.id, object: objectID, photo: photo.id); await load() }
         catch { self.error = error.localizedDescription }
     }
@@ -370,6 +435,8 @@ struct SavedPhotoRow: View {
     let venueID: String
     let objectID: String
     let photo: AdminPhoto
+    var toggle: () -> Void = {}
+    var delete: () -> Void = {}
     @State private var image: UIImage?
     @State private var mask: UIImage?
     @State private var showMask = false
@@ -382,10 +449,11 @@ struct SavedPhotoRow: View {
             }
             .frame(width: 96, height: 96)
             .clipShape(RoundedRectangle(cornerRadius: 8))
+            .opacity(photo.isDisabled ? 0.4 : 1)
             VStack(alignment: .leading, spacing: 4) {
                 Text(photo.viewpoint ?? "Unlabelled").font(.subheadline)
-                Text(photo.preparationLabel).font(.caption)
-                    .foregroundStyle(photo.hasMask ? .blue : .secondary)
+                Text(photo.isDisabled ? "Disabled — not used for recognition" : photo.preparationLabel).font(.caption)
+                    .foregroundStyle(photo.isDisabled ? .orange : photo.hasMask ? .blue : .secondary)
                 if photo.hasMask {
                     Button(showMask ? "Show photo" : "Show mask") {
                         showMask.toggle()
@@ -393,6 +461,11 @@ struct SavedPhotoRow: View {
                     }
                     .font(.caption).buttonStyle(.borderless)
                 }
+                HStack(spacing: 8) {
+                    Button(photo.isDisabled ? "Enable" : "Disable", action: toggle)
+                    Button("Delete", role: .destructive, action: delete)
+                }
+                .font(.caption).buttonStyle(.bordered).controlSize(.small)
             }
         }
         .task {

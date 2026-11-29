@@ -86,6 +86,7 @@ class AtlasCameraReferences:
         self.checked_until = 0.0
         self.retry_after = 0.0
         self.recognizer: CameraRecognizer | None = None
+        self.disabled_images: list[str] = []
         self.session: Any = None
 
     async def snapshot(self) -> tuple[str, dict[str, Any], list[dict[str, Any]]]:
@@ -130,11 +131,20 @@ class AtlasCameraReferences:
                         "description",
                         "external_id",
                         "source_ids",
+                        "recognition_disabled",
                     )
                 },
             )
             .to_list(length=MAX_CAMERA_OBJECTS + 1)
         )
+        if self.discover_objects:
+            # Admin "disable": the object stays, the camera ignores it.
+            objects = [obj for obj in objects if not obj.get("recognition_disabled")]
+            self.object_ids = [
+                oid
+                for oid in self.object_ids
+                if oid in {str(o["_id"]) for o in objects}
+            ]
         records = (
             await self.db["visual_references"]
             .find(
@@ -229,12 +239,25 @@ class AtlasCameraReferences:
                 key: value.model_dump() for key, value in calibration.profiles.items()
             }
             self.policy["calibration_hash"] = calibration.artifact_hash
+        # Admin-disabled photos: their views are left out of the catalogue. The
+        # ids are part of the version, so enabling/disabling refreshes phones.
+        disabled = (
+            await self.db["admin_reference_photos"]
+            .find({"location_id": self.location_id, "disabled": True}, {"_id": 1})
+            .to_list(length=None)
+        )
+        self.disabled_images = sorted(f"admin-upload:{row['_id']}" for row in disabled)
         version = digest(
             {
                 "location": location,
                 "rows": rows,
                 "model": self.model,
                 "policy": self.policy,
+                **(
+                    {"disabled_images": self.disabled_images}
+                    if self.disabled_images
+                    else {}
+                ),
             }
         )
         return version, {"id": self.location_id, "name": location["name"]}, rows
@@ -287,6 +310,16 @@ class AtlasCameraReferences:
             record = task.result()
             if record is None:
                 raise CameraFailure("REFERENCES_CHANGED", 409)
+            if self.disabled_images:
+                excluded = set(self.disabled_images)
+                active = [
+                    view
+                    for view in record["views"]
+                    if view.get("reference", {}).get("image_url") not in excluded
+                ]
+                if not active:
+                    continue  # every photo of this object is disabled
+                record = {**record, "views": active}
             focused = []
             for view in record["views"]:
                 preparation = view["derived"].get("preparation") or {}

@@ -111,6 +111,14 @@ class Collection:
         self.rows = [r for r in self.rows if r not in rows]
         return SimpleNamespace(deleted_count=len(rows))
 
+    async def update_one(self, query, update):
+        rows = await self.find(query).to_list()
+        for row in self.rows:
+            if rows and row["_id"] == rows[0]["_id"]:
+                row.update(update.get("$set", {}))
+                return SimpleNamespace(matched_count=1)
+        return SimpleNamespace(matched_count=0)
+
 
 @pytest.fixture
 def setup():
@@ -397,21 +405,98 @@ def test_existing_four_views_block_upload_and_prepared_upload_not_pending(setup)
     assert row["pending"] == 0
 
 
-def test_unpublished_upload_can_be_removed_but_published_cannot(setup):
+def test_unpublished_upload_can_be_removed(setup):
+    client, _, db, *_ = setup
+    photo_id = upload(client).json()["id"]
+    path = PATH + f"/photos/{photo_id}"
+    assert client.delete(path, headers=HEADERS).status_code == 204
+    assert db["admin_reference_photos"].rows == []
+
+
+def test_deleting_the_only_published_photo_removes_its_reference_set(setup):
     client, _, db, *_ = setup
     photo_id = upload(client).json()["id"]
     db["visual_references"].rows.append(
         {
+            "_id": ObjectId(),
             "location_id": LOCATION,
             "object_id": OBJECT,
+            "set_id": "s1",
             "views": [{"reference": {"evidence": {"upload_id": photo_id}}}],
         }
     )
     path = PATH + f"/photos/{photo_id}"
-    assert client.delete(path, headers=HEADERS).status_code == 409
-    db["visual_references"].rows.clear()
     assert client.delete(path, headers=HEADERS).status_code == 204
     assert db["admin_reference_photos"].rows == []
+    assert db["visual_references"].rows == []
+
+
+def test_deleting_a_published_photo_republishes_without_it(setup):
+    client, service, db, *_ = setup
+    photo_id = upload(client).json()["id"]
+    keep = {
+        "reference": {"evidence": {"upload_id": "other"}},
+        "derived": {"regions": [1, 2]},
+    }
+    gone = {
+        "reference": {"evidence": {"upload_id": photo_id}},
+        "derived": {"regions": [3]},
+    }
+    db["visual_references"].rows.append(
+        {
+            "_id": ObjectId(),
+            "location_id": LOCATION,
+            "object_id": OBJECT,
+            "set_id": "s1",
+            "views": [keep, gone],
+            "canonical_evidence": {},
+        }
+    )
+    published = []
+
+    async def publish(record, previous):
+        published.append((record, previous))
+
+    service.visual.publish = publish
+    assert (
+        client.delete(PATH + f"/photos/{photo_id}", headers=HEADERS).status_code == 204
+    )
+    record, previous = published[0]
+    assert record["views"] == [keep]
+    assert record["vector_count"] == 2
+    assert record["set_id"] != previous["set_id"]
+    assert "_id" not in record and "canonical_evidence" not in record
+
+
+def test_objects_and_photos_can_be_disabled_and_enabled(setup):
+    client, _, db, *_ = setup
+    photo_id = upload(client).json()["id"]
+    recognition = PATH + "/recognition"
+    assert client.patch(recognition, json={"enabled": False}).status_code == 401
+    assert (
+        client.patch(recognition, headers=HEADERS, json={"enabled": False}).status_code
+        == 204
+    )
+    assert db["objects"].rows[0]["recognition_disabled"] is True
+    assert (
+        client.patch(recognition, headers=HEADERS, json={"enabled": True}).status_code
+        == 204
+    )
+    assert db["objects"].rows[0]["recognition_disabled"] is False
+    photo = PATH + f"/photos/{photo_id}"
+    assert (
+        client.patch(photo, headers=HEADERS, json={"enabled": False}).status_code == 204
+    )
+    assert db["admin_reference_photos"].rows[0]["disabled"] is True
+    assert (
+        client.patch(photo, headers=HEADERS, json={"enabled": "nope"}).status_code
+        == 422
+    )
+    missing = PATH + f"/photos/{ObjectId()}"
+    assert (
+        client.patch(missing, headers=HEADERS, json={"enabled": True}).status_code
+        == 404
+    )
 
 
 def test_admin_create_venue_requires_auth_and_validates_catalog_fields(setup):

@@ -35,6 +35,7 @@ PHOTO_FIELDS = {
         "capture_group",
         "capture_metadata",
         "foreground_mask",
+        "disabled",
         "rights",
         "source_id",
         "sha256",
@@ -151,6 +152,7 @@ class PhotoService:
             "pending": len(pending),
             "missing": max(0, target - len(active) - len(pending)),
             "needs_photos": len(active) + len(pending) < target,
+            "recognition_disabled": bool(obj.get("recognition_disabled")),
         }
 
     async def inventory(
@@ -167,6 +169,7 @@ class PhotoService:
                     "source_ids": 1,
                     "location_id": 1,
                     "external_id": 1,
+                    "recognition_disabled": 1,
                 },
             )
             .sort("_id", 1)
@@ -354,6 +357,69 @@ class PhotoService:
             ) from None
         return str(result.inserted_id)
 
+    async def set_object_enabled(
+        self, location_id: str, object_id: str, enabled: bool
+    ) -> None:
+        """Disabled objects stay in the collection but the camera ignores them."""
+        await self.object(location_id, object_id)
+        await self.db["objects"].update_one(
+            {"_id": ObjectId(object_id), "location_id": location_id},
+            {"$set": {"recognition_disabled": not enabled}},
+        )
+
+    async def set_photo_enabled(
+        self, location_id: str, object_id: str, photo_id: str, enabled: bool
+    ) -> None:
+        """A disabled photo is kept but not used for recognition."""
+        result = await self.photos.update_one(
+            {
+                "_id": ObjectId(photo_id),
+                "location_id": location_id,
+                "object_id": object_id,
+            },
+            {"$set": {"disabled": not enabled}},
+        )
+        if not result.matched_count:
+            raise ApplicationError("PHOTO_NOT_FOUND", "Photo not found.", 404)
+
+    async def unpublish_photo(
+        self, location_id: str, object_id: str, photo_id: str
+    ) -> None:
+        """Removes a published photo's view by publishing a new reference set
+        without it (the active set is only replaced by a complete new one)."""
+        previous = await self.visual.current(location_id, object_id)
+        if not previous:
+            return
+        views = [
+            view
+            for view in previous["views"]
+            if view.get("reference", {}).get("evidence", {}).get("upload_id")
+            != photo_id
+        ]
+        if len(views) == len(previous["views"]):
+            return
+        if not views:
+            await self.visual.references.delete_one(
+                {
+                    "location_id": location_id,
+                    "object_id": object_id,
+                    "set_id": previous["set_id"],
+                }
+            )
+            return
+        record = {
+            key: value
+            for key, value in previous.items()
+            if key not in {"_id", "canonical_evidence"}
+        }
+        record.update(
+            set_id=uuid4().hex,
+            views=views,
+            vector_count=sum(len(v["derived"]["regions"]) for v in views),
+            fetched_at=datetime.now(UTC),
+        )
+        await self.visual.publish(record, previous)
+
     async def publish(
         self,
         location_id: str,
@@ -383,6 +449,7 @@ class PhotoService:
             .limit(MAX_VIEWS)
             .to_list()
         )
+        photos = [p for p in photos if not p.get("disabled")]  # never published
         source_ids = {str(s["_id"]) for s in sources}
         changed = False
         for photo in photos:

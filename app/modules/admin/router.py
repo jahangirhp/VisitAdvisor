@@ -207,15 +207,62 @@ async def delete_object(
         )
     async with lock:
         await service.delete_object(location_id, object_id)
-        request.app.state.visual_geometry_cache.pop(object_id, None)
-        camera = request.app.state.camera.state
-        for name in ("references", "venue_references"):
-            references = getattr(camera, name, None)
-            if references is not None and (
-                references.location_id == location_id
-                or object_id in getattr(references, "object_ids", [])
-            ):
-                await references.invalidate()
+        await refresh_camera(request, location_id, object_id)
+    return Response(status_code=204)
+
+
+async def refresh_camera(request: Request, location_id: str, object_id: str) -> None:
+    """The camera reloads its catalogue after the next request."""
+    request.app.state.visual_geometry_cache.pop(object_id, None)
+    camera = request.app.state.camera.state
+    for name in ("references", "venue_references"):
+        references = getattr(camera, name, None)
+        if references is not None and (
+            references.location_id == location_id
+            or object_id in getattr(references, "object_ids", [])
+        ):
+            await references.invalidate()
+
+
+class EnabledChange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    enabled: bool
+
+
+@router.patch("/venues/{location_id}/objects/{object_id}/recognition", status_code=204)
+async def set_object_enabled(
+    location_id: str,
+    object_id: str,
+    change: EnabledChange,
+    request: Request,
+    service: Service,
+) -> Response:
+    """Enable/disable an object for recognition without deleting anything."""
+    location_id, object_id = validate_id(location_id), validate_id(object_id)
+    await service.set_object_enabled(location_id, object_id, change.enabled)
+    await refresh_camera(request, location_id, object_id)
+    return Response(status_code=204)
+
+
+@router.patch(
+    "/venues/{location_id}/objects/{object_id}/photos/{photo_id}", status_code=204
+)
+async def set_photo_enabled(
+    location_id: str,
+    object_id: str,
+    photo_id: str,
+    change: EnabledChange,
+    request: Request,
+    service: Service,
+) -> Response:
+    """Enable/disable one photo for recognition; the photo is kept."""
+    location_id, object_id, photo_id = (
+        validate_id(location_id),
+        validate_id(object_id),
+        validate_id(photo_id),
+    )
+    await service.set_photo_enabled(location_id, object_id, photo_id, change.enabled)
+    await refresh_camera(request, location_id, object_id)
     return Response(status_code=204)
 
 
@@ -349,14 +396,8 @@ async def remove_photo(
             "PREPARATION_BUSY", "Preparation is running; retry shortly.", 409
         )
     async with lock:
-        current = await service.visual.current(location_id, object_id)
-        if any(
-            v.get("reference", {}).get("evidence", {}).get("upload_id") == photo_id
-            for v in (current or {}).get("views", [])
-        ):
-            raise ApplicationError(
-                "PHOTO_IN_USE", "This photo is already published as a reference.", 409
-            )
+        # A published photo is first removed from the active reference set.
+        await service.unpublish_photo(location_id, object_id, photo_id)
         result = await service.photos.delete_one(
             {
                 "_id": ObjectId(photo_id),
@@ -366,6 +407,7 @@ async def remove_photo(
         )
         if not result.deleted_count:
             raise ApplicationError("PHOTO_NOT_FOUND", "Photo not found.", 404)
+        await refresh_camera(request, location_id, object_id)
         return Response(status_code=204)
 
 

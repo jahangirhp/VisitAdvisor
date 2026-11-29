@@ -19,11 +19,15 @@ struct AdminObjectRow: Codable, Identifiable, Hashable {
     let missing: Int
     let needsPhotos: Bool
     let firstPhotoID: String?
+    let recognitionDisabled: Bool?
+
+    var isDisabled: Bool { recognitionDisabled == true }
 
     enum CodingKeys: String, CodingKey {
         case id, name, type, target, prepared, pending, missing
         case needsPhotos = "needs_photos"
         case firstPhotoID = "first_photo_id"
+        case recognitionDisabled = "recognition_disabled"
     }
 }
 
@@ -48,10 +52,13 @@ struct AdminPhoto: Codable, Identifiable, Hashable {
     let sha256: String?
     let foregroundMask: Mask?
     let captureMetadata: Capture?
+    let disabled: Bool?
+
+    var isDisabled: Bool { disabled == true }
 
     enum CodingKeys: String, CodingKey {
         case id = "_id"
-        case viewpoint, sha256
+        case viewpoint, sha256, disabled
         case foregroundMask = "foreground_mask"
         case captureMetadata = "capture_metadata"
     }
@@ -78,6 +85,14 @@ struct AdminObjectDetail: Codable {
     let stale: Bool
     let sources: [Source]
     let photos: [AdminPhoto]
+    let recognitionDisabled: Bool?
+
+    var isDisabled: Bool { recognitionDisabled == true }
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, type, target, prepared, pending, missing, stale, sources, photos
+        case recognitionDisabled = "recognition_disabled"
+    }
 }
 
 struct CreatedObject: Codable {
@@ -223,6 +238,29 @@ struct AdminAPI: Sendable {
         var request = URLRequest(url: adminURL("venues/\(venue)/objects/\(object)"))
         request.httpMethod = "DELETE"
         _ = try await send(request)
+    }
+
+    /// Disabled objects stay in the collection but are not recognised.
+    func setObjectEnabled(venue: String, object: String, enabled: Bool) async throws {
+        try await patchEnabled(adminURL("venues/\(venue)/objects/\(object)/recognition"), enabled: enabled)
+    }
+
+    /// A disabled photo is kept but not used for recognition.
+    func setPhotoEnabled(venue: String, object: String, photo: String, enabled: Bool) async throws {
+        try await patchEnabled(adminURL("venues/\(venue)/objects/\(object)/photos/\(photo)"), enabled: enabled)
+    }
+
+    private func patchEnabled(_ url: URL, enabled: Bool) async throws {
+        var request = URLRequest(url: url)
+        request.httpMethod = "PATCH"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(["enabled": enabled])
+        do {
+            _ = try await send(request)
+        } catch let failure as AdminError where failure.status == 404 || failure.status == 405 {
+            if failure.code == "PHOTO_NOT_FOUND" || failure.code == "OBJECT_NOT_FOUND" { throw failure }
+            throw AdminError.server(code: failure.code ?? "", message: "The server does not support enable/disable yet. Deploy the latest server code first.", status: failure.status ?? 0)
+        }
     }
 
     func deletePhoto(venue: String, object: String, photo: String) async throws {
