@@ -40,6 +40,8 @@ targets:
       - package: VisitAdvisorKit
       - package: SpeechSwift
         product: KokoroTTS
+      - package: SpeechSwift
+        product: AudioCommon
       - package: MWDAT
         product: MWDATCore
       - package: MWDAT

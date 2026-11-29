@@ -1,6 +1,7 @@
 import AVFoundation
 import CoreML
 import Foundation
+import AudioCommon
 import KokoroTTS
 
 /// English voices of Kokoro-82M offered in the settings (id, label).
@@ -90,8 +91,16 @@ final class NaturalVoice: ObservableObject {
                 // this model's transpose ops ("axes in perm tensor must be
                 // unique") and aborts the app; the Neural Engine setting falls
                 // back to the GPU for that op and fails the same way.
-                try await KokoroTTSModel.fromPretrained(
-                    cacheDir: directory, offlineMode: offline, computeUnits: .cpuOnly, warmUp: true
+                // Failed attempts are retried by the library (5/15/30/60 s);
+                // show them instead of looking frozen.
+                let options = DownloadOptions(onRetry: { event in
+                    let wait = event.retryInSeconds.map { ", retrying in \($0) s" } ?? ""
+                    let text = "Network problem (attempt \(event.attempt) of \(event.maxAttempts))\(wait)"
+                    Task { @MainActor in NaturalVoice.shared.stage = text }
+                })
+                return try await KokoroTTSModel.fromPretrained(
+                    cacheDir: directory, offlineMode: offline, computeUnits: .cpuOnly,
+                    downloadOptions: options, warmUp: true
                 ) { fraction, message in
                     Task { @MainActor in
                         let voice = NaturalVoice.shared
