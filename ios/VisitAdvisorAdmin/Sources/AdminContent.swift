@@ -155,17 +155,16 @@ struct ObjectContentSections: View {
                         .buttonStyle(.borderedProminent)
                     }
                 }
-                if let summary = content.sections.summary {
-                    section("Spoken summary (about 15 seconds)", key: "summary", summary)
-                } else {
-                    Text("No spoken summary yet: tap Write content again to add one. Until then the guide reads the introduction first.")
-                        .font(.caption).foregroundStyle(.orange)
-                }
+                section("Spoken summary (about 15 seconds)", key: "summary", content.sections.summary,
+                        missing: "Not written yet. Tap Rewrite from accepted sources (needs the latest server). Until then the guide reads the introduction.")
                 section("Introduction", key: "introduction", content.sections.introduction)
                 ForEach(Array(content.sections.facts.enumerated()), id: \.offset) { index, fact in
                     section("Fact \(index + 1)", key: "fact-\(index)", fact)
                 }
-                section("Story", key: "story", content.sections.story)
+                section("Story", key: "story", content.sections.story,
+                        missing: content.sections.history == nil
+                            ? "No story: the accepted sources don't tell one. Accept more sources (Find content) and rewrite."
+                            : "No story: the guide tells the history instead.")
                 section("History", key: "history", content.sections.history)
                 section("Interesting fact", key: "interesting_fact", content.sections.interestingFact)
             } header: {
@@ -191,7 +190,14 @@ struct ObjectContentSections: View {
         }
     }
 
-    @ViewBuilder private func section(_ title: String, key: String, _ text: ContentState.Text?) -> some View {
+    @ViewBuilder private func section(_ title: String, key: String, _ text: ContentState.Text?,
+                                      missing: String? = nil) -> some View {
+        if text == nil, let missing {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(.caption.bold()).foregroundStyle(.secondary)
+                Text(missing).font(.caption).foregroundStyle(.orange)
+            }
+        }
         if let text {
             Button {
                 editing = EditTarget(id: key, title: title, text: text.text)
