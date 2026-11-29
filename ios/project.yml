@@ -3,11 +3,15 @@ name: VisitAdvisor
 options:
   bundleIdPrefix: com.steeltrace.visitadvisor
   deploymentTarget:
-    iOS: "17.2"  # Meta Wearables DAT minimum
+    iOS: "18.0"  # Kokoro natural voice (speech-swift) needs 18; Meta DAT needs 17.2
 packages:
   VisitAdvisorKit:
     path: VisitAdvisorKit
   # Ray-Ban Meta camera streaming (developer preview; not App Store publishable yet).
+  # On-device natural narrator voice (Kokoro-82M via Core ML), Apache-2.0.
+  SpeechSwift:
+    url: https://github.com/soniqo/speech-swift
+    exactVersion: 0.0.30
   MWDAT:
     url: https://github.com/meta/meta-wearables-dat-ios
     exactVersion: 1.1.0
@@ -34,6 +38,8 @@ targets:
         optional: true
     dependencies:
       - package: VisitAdvisorKit
+      - package: SpeechSwift
+        product: KokoroTTS
       - package: MWDAT
         product: MWDATCore
       - package: MWDAT

@@ -305,6 +305,11 @@ struct CameraScreen: View {
             await client.story(objectID: exhibit.id, venueID: venueID, referenceVersion: version)
         }
         model.onNewExhibit = { [weak narrator] in narrator?.exhibitRecognised($0) }
+        if NarratorSettings.useNaturalVoice, NaturalVoice.shared.isDownloaded {
+            // Load the on-device AI voice in the background; the iPhone voice
+            // covers anything said before it is ready.
+            Task { await NaturalVoice.shared.prepare() }
+        }
         voice.onCommand = { [weak narrator, weak model] command in
             guard let narrator, let model else { return }
             narrator.handle(command, alsoInView: model.alsoInView.compactMap { model.content(for: $0) })

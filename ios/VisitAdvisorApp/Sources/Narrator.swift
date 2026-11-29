@@ -23,6 +23,14 @@ enum NarratorSettings {
     static let voiceKey = "narrator.voice"
     static let rateKey = "narrator.rate"
     static let languageKey = "narrator.language"
+    static let engineKey = "narrator.engine"          // "natural" | "system"
+    static let naturalVoiceKey = "narrator.naturalVoice"
+
+    /// The on-device AI voice is used for English when chosen and downloaded.
+    static var useNaturalVoice: Bool {
+        (UserDefaults.standard.string(forKey: engineKey) ?? "natural") == "natural" && language.hasPrefix("en")
+    }
+    static var naturalVoice: String { UserDefaults.standard.string(forKey: naturalVoiceKey) ?? NaturalVoices.defaultID }
 
     static var mode: NarratorMode { NarratorMode(rawValue: UserDefaults.standard.string(forKey: modeKey) ?? "") ?? .ask }
     static var chime: Bool { UserDefaults.standard.object(forKey: chimeKey) as? Bool ?? true }
@@ -80,6 +88,7 @@ final class Narrator: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     private var flow: Task<Void, Never>?
     private var lastSpoken = ""
     private var toldStory: Set<String> = []
+    private let naturalPlayer = NaturalSpeechPlayer()
     /// Audio for the whole visit is managed by `VisitAudio` while voice
     /// commands run; otherwise the narrator activates playback itself.
     var voiceSessionActive = false
@@ -186,6 +195,7 @@ final class Narrator: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
         flow?.cancel()
         flow = nil
         if synthesizer.isSpeaking { synthesizer.stopSpeaking(at: .immediate) }
+        naturalPlayer.stop()
         finishSpeech()
         phase = .idle
         release()
@@ -276,6 +286,16 @@ final class Narrator: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
         guard !Task.isCancelled else { return }
         prepareAudio()
         lastSpoken = text
+        if NarratorSettings.useNaturalVoice, NaturalVoice.shared.isReady {
+            do {
+                try await naturalPlayer.speak(text, voice: NarratorSettings.naturalVoice, speed: Self.naturalSpeed)
+                return
+            } catch is CancellationError {
+                return
+            } catch {
+                // Fall through to the iPhone voice.
+            }
+        }
         let utterance = AVSpeechUtterance(string: text)
         utterance.voice = NarratorSettings.voice
         utterance.rate = NarratorSettings.rate
@@ -284,6 +304,12 @@ final class Narrator: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
             speechDone = done
             synthesizer.speak(utterance)
         }
+    }
+
+    /// Maps the speed slider (iPhone voice rate) to Kokoro's speed factor.
+    static var naturalSpeed: Float {
+        let rate = NarratorSettings.rate
+        return max(0.7, min(1.4, rate / AVSpeechUtteranceDefaultSpeechRate))
     }
 
     private func finishSpeech() {
@@ -312,6 +338,10 @@ struct NarratorSettingsView: View {
     @State private var tester: AVSpeechSynthesizer?  // created on "Test voice" only
 
     @State private var allVoices: [AVSpeechSynthesisVoice] = []
+    @AppStorage(NarratorSettings.engineKey) private var engine = "natural"
+    @AppStorage(NarratorSettings.naturalVoiceKey) private var naturalVoiceID = NaturalVoices.defaultID
+    @ObservedObject private var natural = NaturalVoice.shared
+    @State private var naturalTester: NaturalSpeechPlayer?
 
     private var languages: [String] {
         Array(Set(allVoices.map(\.language) + [language])).sorted {
@@ -339,6 +369,25 @@ struct NarratorSettingsView: View {
                      ? "Plays a sound and tells the story straight away, without asking."
                      : "Objects are shown on screen only.")
             }
+            if language.hasPrefix("en") {
+                Section {
+                    Picker("Voice type", selection: $engine) {
+                        Text("Natural AI voice").tag("natural")
+                        Text("iPhone voice").tag("system")
+                    }
+                    .pickerStyle(.segmented)
+                    if engine == "natural" {
+                        Picker("AI voice", selection: $naturalVoiceID) {
+                            ForEach(NaturalVoices.all, id: \.id) { Text($0.label).tag($0.id) }
+                        }
+                        naturalStatus
+                    }
+                } header: {
+                    Text("Natural AI voice (English)")
+                } footer: {
+                    Text("Kokoro, an open AI voice that runs entirely on this iPhone, offline. One-time download of a few hundred MB; use Wi-Fi. Until it is ready, the iPhone voice is used.")
+                }
+            }
             Section {
                 Picker("Language", selection: $language) {
                     ForEach(languages, id: \.self) { Text(Locale.current.localizedString(forIdentifier: $0) ?? $0).tag($0) }
@@ -355,6 +404,14 @@ struct NarratorSettingsView: View {
                     Slider(value: $rate, in: Double(AVSpeechUtteranceMinimumSpeechRate)...Double(AVSpeechUtteranceMaximumSpeechRate) * 0.75)
                 }
                 Button("Test voice") {
+                    if engine == "natural", language.hasPrefix("en"), natural.isReady {
+                        let player = naturalTester ?? NaturalSpeechPlayer()
+                        naturalTester = player
+                        player.stop()
+                        let voice = naturalVoiceID
+                        Task { try? await player.speak("This is how your museum guide will sound.", voice: voice, speed: Narrator.naturalSpeed) }
+                        return
+                    }
                     let synthesizer = tester ?? AVSpeechSynthesizer()
                     tester = synthesizer
                     synthesizer.stopSpeaking(at: .immediate)
@@ -378,5 +435,33 @@ struct NarratorSettingsView: View {
             // Loading the voice list can be slow; do it off the main thread.
             allVoices = await Task.detached { AVSpeechSynthesisVoice.speechVoices() }.value
         }
+    }
+
+    @ViewBuilder private var naturalStatus: some View {
+        switch natural.state {
+        case .notDownloaded:
+            Button { Task { await natural.prepare() } } label: { Label("Download natural voice (one-time, a few hundred MB)", systemImage: "arrow.down.circle") }
+        case .downloading(let fraction):
+            ProgressView(value: fraction) { Text("Downloading natural voice…").font(.caption) }
+        case .downloaded:
+            HStack {
+                Label("Downloaded", systemImage: "checkmark.circle").foregroundStyle(.green)
+                Spacer()
+                Button("Load now") { Task { await natural.prepare() } }
+            }
+            removeButton
+        case .loading:
+            HStack { ProgressView(); Text("Loading natural voice…").font(.caption) }
+        case .ready:
+            Label("Ready, works offline", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+            removeButton
+        case .failed(let message):
+            Text(message).foregroundStyle(.orange).font(.caption)
+            Button("Try again") { Task { await natural.prepare() } }
+        }
+    }
+
+    private var removeButton: some View {
+        Button("Remove natural voice", role: .destructive) { natural.remove() }
     }
 }

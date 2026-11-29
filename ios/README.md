@@ -188,3 +188,12 @@ stays ambiguous.
 Phone camera layout: small video top-right (with the recognised square), the
 exhibit's content below; tap the video for full screen and again to return.
 Glasses mode keeps the full-screen mirror.
+
+## Natural AI voice (English)
+
+Narrator settings → Voice type → **Natural AI voice**: Kokoro-82M (Apache-2.0)
+running on the iPhone's Neural Engine through speech-swift 0.0.30. One-time
+download from Hugging Face into Application Support (excluded from backup),
+then fully offline. Loaded in the background when a visit starts; until it is
+ready, and for non-English, the iPhone voice is used. Stories are synthesized
+sentence by sentence while the previous sentence plays. Requires iOS 18.

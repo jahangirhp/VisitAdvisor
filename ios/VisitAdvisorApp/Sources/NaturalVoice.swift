@@ -1,0 +1,168 @@
+import AVFoundation
+import CoreML
+import Foundation
+import KokoroTTS
+
+/// English voices of Kokoro-82M offered in the settings (id, label).
+enum NaturalVoices {
+    static let all: [(id: String, label: String)] = [
+        ("af_heart", "Heart — American, female"),
+        ("af_bella", "Bella — American, female"),
+        ("am_michael", "Michael — American, male"),
+        ("am_fenrir", "Fenrir — American, male"),
+        ("bf_emma", "Emma — British, female"),
+        ("bm_george", "George — British, male"),
+    ]
+    static let defaultID = "af_heart"
+}
+
+/// On-device neural narrator voice (Kokoro-82M via Core ML, Apache-2.0),
+/// English only. The model is downloaded once into Application Support
+/// (excluded from backup) and loaded on first use; everything runs offline.
+@MainActor
+final class NaturalVoice: ObservableObject {
+    static let shared = NaturalVoice()
+
+    enum State: Equatable {
+        case notDownloaded, downloading(Double), downloaded, loading, ready, failed(String)
+    }
+
+    @Published private(set) var state: State = .notDownloaded
+    private var engine: NaturalVoiceEngine?
+
+    private static var directory: URL {
+        let base = (try? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                                 appropriateFor: nil, create: true))
+            ?? FileManager.default.temporaryDirectory
+        return base.appending(path: "NaturalVoice/Kokoro-82M", directoryHint: .isDirectory)
+    }
+
+    private static let downloadedKey = "naturalVoice.downloaded"
+    var isDownloaded: Bool { UserDefaults.standard.bool(forKey: Self.downloadedKey) }
+
+    private init() {
+        // Loaded lazily (memory): only when a visit starts or the voice is tested.
+        state = UserDefaults.standard.bool(forKey: Self.downloadedKey) ? .downloaded : .notDownloaded
+    }
+
+    var isReady: Bool { state == .ready }
+
+    /// Downloads (first time) and loads the model.
+    func prepare() async {
+        if engine != nil { state = .ready; return }
+        if case .downloading = state { return }
+        if state == .loading { return }
+        let directory = Self.directory
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        var resource = URLResourceValues()
+        resource.isExcludedFromBackup = true
+        var excluded = directory
+        try? excluded.setResourceValues(resource)
+        state = isDownloaded ? .loading : .downloading(0)
+        let offline = isDownloaded
+        do {
+            let model = try await KokoroTTSModel.fromPretrained(
+                cacheDir: directory, offlineMode: offline, warmUp: true
+            ) { fraction, _ in
+                Task { @MainActor in
+                    if case .downloading = NaturalVoice.shared.state { NaturalVoice.shared.state = .downloading(fraction) }
+                }
+            }
+            engine = NaturalVoiceEngine(model: model)
+            UserDefaults.standard.set(true, forKey: Self.downloadedKey)
+            state = .ready
+        } catch {
+            state = .failed(offline ? "The natural voice could not be loaded." : "Download failed. Check the internet connection and try again.")
+        }
+    }
+
+    /// Removes the downloaded model (frees storage).
+    func remove() {
+        engine = nil
+        try? FileManager.default.removeItem(at: Self.directory)
+        UserDefaults.standard.set(false, forKey: Self.downloadedKey)
+        state = .notDownloaded
+    }
+
+    /// Mono 24 kHz samples for one piece of text.
+    func synthesize(_ text: String, voice: String, speed: Float) async throws -> [Float] {
+        guard let engine else { throw NaturalVoiceEngine.Failure.notReady }
+        return try await engine.synthesize(text, voice: voice, speed: speed)
+    }
+
+    /// Splits text into sentences so speaking can start after the first one.
+    static func sentences(_ text: String) -> [String] {
+        var result: [String] = []
+        text.enumerateSubstrings(in: text.startIndex..., options: .bySentences) { sentence, _, _, _ in
+            if let sentence = sentence?.trimmingCharacters(in: .whitespacesAndNewlines), !sentence.isEmpty {
+                result.append(sentence)
+            }
+        }
+        return result.isEmpty ? [text] : result
+    }
+}
+
+/// Synthesis off the main thread; one request at a time.
+actor NaturalVoiceEngine {
+    enum Failure: Error { case notReady }
+    private let model: KokoroTTSModel
+
+    init(model: KokoroTTSModel) { self.model = model }
+
+    func synthesize(_ text: String, voice: String, speed: Float) throws -> [Float] {
+        try model.synthesize(text: text, voice: voice, language: "en", speed: speed)
+    }
+}
+
+/// Plays synthesized speech sentence by sentence: the next sentence is
+/// synthesized while the current one plays, so a story starts after the
+/// first sentence is ready and has no gaps.
+final class NaturalSpeechPlayer: @unchecked Sendable {  // used from the narrator (main actor) only
+    private let engine = AVAudioEngine()
+    private let player = AVAudioPlayerNode()
+    private let format = AVAudioFormat(standardFormatWithSampleRate: Double(KokoroTTSModel.outputSampleRate), channels: 1)!
+    private var attached = false
+
+    func speak(_ text: String, voice: String, speed: Float) async throws {
+        if !attached {
+            engine.attach(player)
+            engine.connect(player, to: engine.mainMixerNode, format: format)
+            attached = true
+        }
+        if !engine.isRunning { try engine.start() }
+        player.play()
+        let sentences = NaturalVoice.sentences(text)
+        var pending: Task<[Float], Error>? = Task { try await NaturalVoice.shared.synthesize(sentences[0], voice: voice, speed: speed) }
+        var played: [Task<Void, Never>] = []
+        for index in sentences.indices {
+            try Task.checkCancellation()
+            guard let current = pending else { break }
+            let samples = try await current.value
+            pending = index + 1 < sentences.count
+                ? Task { try await NaturalVoice.shared.synthesize(sentences[index + 1], voice: voice, speed: speed) }
+                : nil
+            played.append(schedule(samples))
+            // Keep at most one sentence queued ahead of the one playing.
+            if played.count >= 2 { await played[played.count - 2].value }
+        }
+        for finished in played { await finished.value }
+    }
+
+    func stop() {
+        player.stop()
+        if engine.isRunning { engine.stop() }
+    }
+
+    /// Queues the samples now (order preserved); the task ends when they have
+    /// played (or the player was stopped).
+    private func schedule(_ samples: [Float]) -> Task<Void, Never> {
+        guard !samples.isEmpty, let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(samples.count)) else {
+            return Task {}
+        }
+        buffer.frameLength = AVAudioFrameCount(samples.count)
+        samples.withUnsafeBufferPointer { buffer.floatChannelData![0].update(from: $0.baseAddress!, count: samples.count) }
+        let (finished, signal) = AsyncStream<Void>.makeStream()
+        player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { _ in signal.finish() }
+        return Task { for await _ in finished {} }
+    }
+}
