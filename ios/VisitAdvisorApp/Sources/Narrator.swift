@@ -28,7 +28,8 @@ enum NarratorSettings {
 
     /// The on-device AI voice is used for English when chosen and downloaded.
     static var useNaturalVoice: Bool {
-        (UserDefaults.standard.string(forKey: engineKey) ?? "natural") == "natural" && language.hasPrefix("en")
+        // Opt-in while loading is being investigated (froze the app on some loads).
+        (UserDefaults.standard.string(forKey: engineKey) ?? "system") == "natural" && language.hasPrefix("en")
     }
     static var naturalVoice: String { UserDefaults.standard.string(forKey: naturalVoiceKey) ?? NaturalVoices.defaultID }
 
@@ -341,7 +342,7 @@ struct NarratorSettingsView: View {
     @State private var tester: AVSpeechSynthesizer?  // created on "Test voice" only
 
     @State private var allVoices: [AVSpeechSynthesisVoice] = []
-    @AppStorage(NarratorSettings.engineKey) private var engine = "natural"
+    @AppStorage(NarratorSettings.engineKey) private var engine = "system"
     @AppStorage(NarratorSettings.naturalVoiceKey) private var naturalVoiceID = NaturalVoices.defaultID
     @ObservedObject private var natural = NaturalVoice.shared
     @State private var naturalTester: NaturalSpeechPlayer?

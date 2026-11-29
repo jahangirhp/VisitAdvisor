@@ -21,8 +21,6 @@ struct VisitAdvisorApp: App {
             }
             .environmentObject(library)
             .environmentObject(glasses)
-            // Natural voice loads in the background at launch, ready before a visit.
-            .task { NaturalVoice.shared.preloadIfChosen() }
             // Meta AI returns here after registration or a camera-permission prompt.
             .onOpenURL { glasses.handle(url: $0) }
             .alert("Glasses", isPresented: Binding(get: { glasses.error != nil }, set: { if !$0 { glasses.error = nil } })) {
