@@ -58,6 +58,7 @@
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>bluetooth-central</string>
+		<string>audio</string>
 	</array>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>VisitAdvisor listens for a short “yes” or “no” after asking whether to tell an exhibit's story. Audio is not stored.</string>

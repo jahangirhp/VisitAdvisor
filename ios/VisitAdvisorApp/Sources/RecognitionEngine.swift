@@ -8,7 +8,9 @@ enum ComputeProfile: String, CaseIterable, Identifiable, Sendable {
     var id: String { rawValue }
     var units: MLComputeUnits {
         switch self {
-        case .automatic: .all
+        // Not .all: iOS does not allow GPU work in the background, so a
+        // locked phone would stop recognising. CPU + Neural Engine work there.
+        case .automatic: .cpuAndNeuralEngine
         case .cpuOnly: .cpuOnly
         case .cpuAndGPU: .cpuAndGPU
         case .cpuAndNeuralEngine: .cpuAndNeuralEngine

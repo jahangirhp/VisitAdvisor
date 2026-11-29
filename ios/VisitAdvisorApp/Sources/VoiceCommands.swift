@@ -92,8 +92,55 @@ enum VisitAudio {
     /// Session changes can block for a while: never on the main thread.
     static func deactivate() {
         Task.detached(priority: .userInitiated) {
+            stopKeepAlive()
             try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         }
+    }
+
+    // MARK: Locked phone
+
+    /// A visit without voice commands: one playback session for the whole
+    /// visit (sound goes to the glasses over Bluetooth when connected).
+    /// iOS suspends a locked app as soon as it is silent and not recording, so
+    /// a silent player keeps the guide running between stories; with voice
+    /// commands the microphone does that. Call off the main thread.
+    static func activateForPlayback() throws {
+        let session = AVAudioSession.sharedInstance()
+        try session.setCategory(.playback, mode: .spokenAudio, options: [.mixWithOthers])
+        try session.setActive(true)
+        startKeepAlive()
+    }
+
+    private static var keepAliveEngine: AVAudioEngine?
+    private static var keepAliveObserver: NSObjectProtocol?
+
+    private static func startKeepAlive() {
+        stopKeepAlive()
+        let engine = AVAudioEngine()
+        let player = AVAudioPlayerNode()
+        guard let format = AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 1),
+              let silence = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 44_100) else { return }
+        silence.frameLength = 44_100
+        memset(silence.floatChannelData![0], 0, Int(silence.frameLength) * MemoryLayout<Float>.size)
+        engine.attach(player)
+        engine.connect(player, to: engine.mainMixerNode, format: format)
+        do { try engine.start() } catch { return }
+        player.scheduleBuffer(silence, at: nil, options: .loops)
+        player.play()
+        keepAliveEngine = engine
+        // A route change (glasses connect/disconnect) stops the engine: restart it.
+        keepAliveObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
+        ) { _ in
+            audioQueue.async { if keepAliveEngine === engine { startKeepAlive() } }
+        }
+    }
+
+    static func stopKeepAlive() {
+        if let keepAliveObserver { NotificationCenter.default.removeObserver(keepAliveObserver) }
+        keepAliveObserver = nil
+        keepAliveEngine?.stop()
+        keepAliveEngine = nil
     }
 }
 

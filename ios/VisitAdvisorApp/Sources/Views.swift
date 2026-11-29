@@ -322,6 +322,17 @@ struct CameraScreen: View {
                 narrator.say(error.localizedDescription)
             }
         }
+        if !narrator.voiceSessionActive {
+            // No microphone: keep a playback session for the whole visit so the
+            // guide keeps working when the phone is locked.
+            let activation = Task.detached(priority: .userInitiated) { try VisitAudio.activateForPlayback() }
+            do {
+                try await activation.value
+                narrator.voiceSessionActive = true
+            } catch {
+                // The narrator falls back to activating audio per sentence.
+            }
+        }
         await model.start(package: package)
     }
 
