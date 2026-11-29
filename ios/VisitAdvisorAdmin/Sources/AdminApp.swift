@@ -244,6 +244,9 @@ struct ObjectsView: View {
     @State private var preparing = false
     @State private var package: PreparedPackage?
     @State private var packageError: String?
+    @State private var deletingVenue = false
+    @State private var venueDeleted = false
+    @Environment(\.dismiss) private var dismiss
 
     private var shown: [AdminObjectRow] { showGaps ? objects.filter(\.needsPhotos) : objects }
 
@@ -319,6 +322,12 @@ struct ObjectsView: View {
         .toolbar {
             Button { creating = true } label: { Image(systemName: "plus") }
             NavigationLink { ScoreTestView(api: api, venue: venue, focusObjectID: nil) } label: { Image(systemName: "scope") }
+            Menu {
+                Button("Delete venue…", systemImage: "trash", role: .destructive) { deletingVenue = true }
+            } label: { Image(systemName: "ellipsis.circle") }
+        }
+        .sheet(isPresented: $deletingVenue, onDismiss: { if venueDeleted { dismiss() } }) {
+            DeleteVenueView(api: api, venue: venue) { venueDeleted = true }  // then back to the venue list
         }
         .sheet(isPresented: $creating, onDismiss: { Task { await load() } }) {
             NewObjectView(api: api, venue: venue)
