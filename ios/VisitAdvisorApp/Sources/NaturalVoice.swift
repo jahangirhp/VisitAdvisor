@@ -79,10 +79,12 @@ final class NaturalVoice: ObservableObject {
             // a warm-up sentence. It must never run on the main thread, whatever
             // isolation the library's async functions inherit.
             let model = try await Task.detached(priority: .userInitiated) {
-                // CPU + GPU: skips the Neural Engine compile, which took minutes
-                // (or stalled) on device; synthesis stays faster than speech.
+                // CPU only: on device the GPU compiler (MPSGraph) rejects one of
+                // this model's transpose ops ("axes in perm tensor must be
+                // unique") and aborts the app; the Neural Engine setting falls
+                // back to the GPU for that op and fails the same way.
                 try await KokoroTTSModel.fromPretrained(
-                    cacheDir: directory, offlineMode: offline, computeUnits: .cpuAndGPU, warmUp: true
+                    cacheDir: directory, offlineMode: offline, computeUnits: .cpuOnly, warmUp: true
                 ) { fraction, _ in
                     Task { @MainActor in
                         if case .downloading = NaturalVoice.shared.state { NaturalVoice.shared.state = .downloading(fraction) }
