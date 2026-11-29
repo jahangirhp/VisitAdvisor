@@ -155,12 +155,20 @@ struct ObjectContentSections: View {
                         .buttonStyle(.borderedProminent)
                     }
                 }
-                section("Spoken summary (about 15 seconds)", key: "summary", content.sections.summary,
+            } header: {
+                Text("Visitor text")
+            } footer: {
+                Text("Every part cites the accepted sources. Tap a part to edit its wording. Edited or new text needs approval again.")
+            }
+            Section {
+                section("Summary", key: "summary", content.sections.summary,
                         missing: "Not written yet. Tap Rewrite from accepted sources (needs the latest server). Until then the guide reads the introduction.")
-                section("Introduction", key: "introduction", content.sections.introduction)
-                ForEach(Array(content.sections.facts.enumerated()), id: \.offset) { index, fact in
-                    section("Fact \(index + 1)", key: "fact-\(index)", fact)
-                }
+            } header: {
+                Text("1 · Summary")
+            } footer: {
+                Text("Spoken after “This is … by …” when the visitor says yes. About 15 seconds.")
+            }
+            Section {
                 section("Story", key: "story", content.sections.story,
                         missing: content.sections.history == nil
                             ? "No story: the accepted sources don't tell one. Accept more sources (Find content) and rewrite."
@@ -168,9 +176,15 @@ struct ObjectContentSections: View {
                 section("History", key: "history", content.sections.history)
                 section("Interesting fact", key: "interesting_fact", content.sections.interestingFact)
             } header: {
-                Text("Visitor text")
+                Text("2 · Content (detailed story)")
             } footer: {
-                Text("Every part cites the accepted sources. Tap a part to edit its wording. Edited or new text needs approval again.")
+                Text("Spoken when the visitor asks to hear more.")
+            }
+            Section("On screen only") {
+                section("Introduction", key: "introduction", content.sections.introduction)
+                ForEach(Array(content.sections.facts.enumerated()), id: \.offset) { index, fact in
+                    section("Fact \(index + 1)", key: "fact-\(index)", fact)
+                }
             }
             .sheet(item: $editing) { target in
                 EditSectionView(target: target) { newText in save(target, newText) }
