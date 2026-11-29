@@ -28,6 +28,8 @@ final class NaturalVoice: ObservableObject {
     }
 
     @Published private(set) var state: State = .notDownloaded
+    /// Seconds the last load took (download excluded), for the settings screen.
+    @Published private(set) var lastLoadSeconds: Double?
     private var engine: NaturalVoiceEngine?
 
     private static var directory: URL {
@@ -47,6 +49,13 @@ final class NaturalVoice: ObservableObject {
 
     var isReady: Bool { state == .ready }
 
+    /// Called at app launch: loads the voice in the background (low priority)
+    /// when it is downloaded and chosen, so it is ready before a visit starts.
+    func preloadIfChosen() {
+        guard NarratorSettings.useNaturalVoice, isDownloaded, engine == nil else { return }
+        Task(priority: .utility) { await prepare() }
+    }
+
     /// Downloads (first time) and loads the model.
     func prepare() async {
         if engine != nil { state = .ready; return }
@@ -60,6 +69,7 @@ final class NaturalVoice: ObservableObject {
         try? excluded.setResourceValues(resource)
         state = isDownloaded ? .loading : .downloading(0)
         let offline = isDownloaded
+        let started = Date()
         do {
             let model = try await KokoroTTSModel.fromPretrained(
                 cacheDir: directory, offlineMode: offline, warmUp: true
@@ -70,6 +80,7 @@ final class NaturalVoice: ObservableObject {
             }
             engine = NaturalVoiceEngine(model: model)
             UserDefaults.standard.set(true, forKey: Self.downloadedKey)
+            if offline { lastLoadSeconds = Date().timeIntervalSince(started) }
             state = .ready
         } catch {
             state = .failed(offline ? "The natural voice could not be loaded." : "Download failed. Check the internet connection and try again.")

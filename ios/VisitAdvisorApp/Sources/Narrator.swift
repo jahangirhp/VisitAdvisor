@@ -454,9 +454,10 @@ struct NarratorSettingsView: View {
             }
             removeButton
         case .loading:
-            HStack { ProgressView(); Text("Loading natural voice…").font(.caption) }
+            HStack { ProgressView(); Text("Loading natural voice… The first load after installing can take a minute or more.").font(.caption) }
         case .ready:
-            Label("Ready, works offline", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+            Label(natural.lastLoadSeconds.map { "Ready, works offline (loaded in \(Int($0.rounded())) s)" } ?? "Ready, works offline",
+                  systemImage: "checkmark.circle.fill").foregroundStyle(.green)
             removeButton
         case .failed(let message):
             Text(message).foregroundStyle(.orange).font(.caption)
