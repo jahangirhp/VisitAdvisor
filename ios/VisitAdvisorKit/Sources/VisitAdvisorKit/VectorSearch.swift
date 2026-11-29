@@ -114,7 +114,7 @@ public actor MetalExactSearch: VectorSearchBackend {
 
     public func scores(for query: [Float]) async throws -> [Float] {
         guard query.count == columns else { throw VectorSearchError.dimensionMismatch }
-        query.withUnsafeBytes { memcpy(queryBuffer.contents(), $0.baseAddress!, columns * 4) }
+        _ = query.withUnsafeBytes { memcpy(queryBuffer.contents(), $0.baseAddress!, columns * 4) }
         guard let commands = queue.makeCommandBuffer() else { throw VectorSearchError.gpuFailed }
         let matrix = MPSMatrix(buffer: matrixBuffer, descriptor: matrixDescriptor)
         let input = MPSVector(

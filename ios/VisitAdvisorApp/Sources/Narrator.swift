@@ -322,7 +322,7 @@ struct NarratorSettingsView: View {
                      ? "Plays a sound and tells the story straight away, without asking."
                      : "Objects are shown on screen only.")
             }
-            Section("Voice") {
+            Section {
                 Picker("Language", selection: $language) {
                     ForEach(languages, id: \.self) { Text(Locale.current.localizedString(forIdentifier: $0) ?? $0).tag($0) }
                 }
@@ -344,6 +344,8 @@ struct NarratorSettingsView: View {
                     utterance.rate = Float(rate)
                     tester.speak(utterance)
                 }
+            } header: {
+                Text("Voice")
             } footer: {
                 Text("More and better voices: iPhone Settings › Accessibility › Spoken Content › Voices.")
             }
