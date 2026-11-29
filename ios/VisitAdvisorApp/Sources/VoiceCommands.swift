@@ -104,7 +104,11 @@ final class VoiceCommandListener: ObservableObject {
         try VisitAudio.activateForVoice()
         let input = engine.inputNode
         input.removeTap(onBus: 0)
-        input.installTap(onBus: 0, bufferSize: 1024, format: input.outputFormat(forBus: 0)) { [weak self] buffer, _ in
+        // Use the hardware format of the now-active session; a stale or empty
+        // format makes installTap raise an exception (a crash).
+        let format = input.inputFormat(forBus: 0)
+        guard format.sampleRate > 0, format.channelCount > 0 else { throw ListenerError.unavailable }
+        input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
             // Audio thread: hand the buffer to whichever request is current.
             self?.append(buffer)
         }

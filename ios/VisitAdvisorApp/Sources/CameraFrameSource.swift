@@ -51,6 +51,8 @@ final class CameraFrameSource: NSObject, AVCaptureVideoDataOutputSampleBufferDel
         guard await Self.requestPermission() else { throw CameraError.permissionDenied }
         try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, Error>) in
             sessionQueue.async { [self] in
+                // Already configured (e.g. a second start): nothing to add.
+                if !session.inputs.isEmpty { return done.resume() }
                 session.beginConfiguration()
                 defer { session.commitConfiguration() }
                 session.sessionPreset = .hd1280x720

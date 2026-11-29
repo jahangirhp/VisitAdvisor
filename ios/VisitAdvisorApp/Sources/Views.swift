@@ -191,7 +191,9 @@ struct CameraScreen: View {
     private var isGlasses: Bool { model.glasses != nil }
 
     var body: some View {
-        Group {
+        // One container: lifecycle modifiers below belong to the screen, not to
+        // the current layout, so switching layouts never stops/restarts the visit.
+        ZStack {
             if isGlasses || fullScreenVideo { fullScreenLayout } else { splitLayout }
         }
         .task { await startVisit() }
