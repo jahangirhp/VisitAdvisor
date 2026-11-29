@@ -51,6 +51,36 @@ enum VisitAudio {
         try session.setCategory(.playAndRecord, mode: .voiceChat,
                                 options: [.allowBluetoothHFP, .allowBluetoothA2DP, .defaultToSpeaker, .duckOthers])
         try session.setActive(true)
+        preferGlasses()
+        observeRoutes()
+    }
+
+    /// In voice-chat mode iOS plays through a Bluetooth headset only when its
+    /// microphone is the selected input; otherwise `.defaultToSpeaker` sends the
+    /// sound to the phone. So pick the glasses' (hands-free) microphone
+    /// whenever one is connected: sound and commands both go through them.
+    static func preferGlasses() {
+        let session = AVAudioSession.sharedInstance()
+        guard let headset = session.availableInputs?.first(where: { $0.portType == .bluetoothHFP }) else { return }
+        if session.currentRoute.inputs.first?.portType != .bluetoothHFP {
+            try? session.setPreferredInput(headset)
+        }
+    }
+
+    private static var routeObserver: NSObjectProtocol?
+
+    /// Glasses that connect (or reconnect) during a visit are picked up too.
+    private static func observeRoutes() {
+        guard routeObserver == nil else { return }
+        routeObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.routeChangeNotification, object: nil, queue: nil
+        ) { notification in
+            let reason = (notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt)
+                .flatMap(AVAudioSession.RouteChangeReason.init(rawValue:))
+            if reason == .newDeviceAvailable || reason == .categoryChange || reason == .override {
+                preferGlasses()
+            }
+        }
     }
 
     /// Session changes can block for a while: never on the main thread.
@@ -79,6 +109,8 @@ final class VoiceCommandListener: ObservableObject {
     private var renewal: Task<Void, Never>?
     private var settle: Task<Void, Never>?
     private var generation = 0
+    private var language = "en-US"
+    private var configurationObserver: NSObjectProtocol?
 
     enum ListenerError: LocalizedError {
         case notPermitted, unavailable
@@ -100,6 +132,7 @@ final class VoiceCommandListener: ObservableObject {
 
     func start(language: String) async throws {
         guard !isListening else { return }
+        self.language = language
         guard await Self.requestPermissions() else { throw ListenerError.notPermitted }
         guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: language)) ?? SFSpeechRecognizer(),
               recognizer.isAvailable else { throw ListenerError.unavailable }
@@ -119,6 +152,22 @@ final class VoiceCommandListener: ObservableObject {
         try engine.start()
         isListening = true
         renew()
+        // Switching the microphone (e.g. glasses connected mid-visit) changes
+        // the audio format and stops the engine: start listening again.
+        if configurationObserver == nil {
+            configurationObserver = NotificationCenter.default.addObserver(
+                forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor in await self?.restart() }
+            }
+        }
+    }
+
+    private func restart() async {
+        guard isListening else { return }
+        stop()
+        try? await Task.sleep(for: .milliseconds(300))
+        try? await start(language: language)
     }
 
     func stop() {
