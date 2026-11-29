@@ -84,11 +84,111 @@ struct UnlockView: View {
 
 // MARK: - Venues and objects
 
+/// Deleting a venue: the admin retypes its name and gives their own name,
+/// which the server records with the date (see "Deleted venues").
+struct DeleteVenueView: View {
+    let api: AdminAPI
+    let venue: AdminVenue
+    let deleted: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage("admin.name") private var adminName = ""
+    @State private var typed = ""
+    @State private var working = false
+    @State private var error: String?
+
+    private var nameMatches: Bool { typed.trimmingCharacters(in: .whitespaces) == venue.name.trimmingCharacters(in: .whitespaces) }
+    private var canDelete: Bool { nameMatches && !adminName.trimmingCharacters(in: .whitespaces).isEmpty && !working }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Text("“\(venue.name)” and all its objects will disappear from the admin app, the visitor app and offline downloads. Phones that already downloaded it stop getting updates.")
+                    Text("The data is kept on the server and the deletion is recorded with your name, so it can be restored.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Section {
+                    TextField(venue.name, text: $typed)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                } header: {
+                    Text("Type the venue name to confirm")
+                } footer: {
+                    if !typed.isEmpty && !nameMatches { Text("The name does not match.").foregroundStyle(.red) }
+                }
+                Section("Your name") {
+                    TextField("Name of the admin deleting", text: $adminName)
+                        .textContentType(.name)
+                }
+                if let error { Text(error).foregroundStyle(.red) }
+                Section {
+                    Button(role: .destructive) { Task { await delete() } } label: {
+                        if working { ProgressView() } else { Text("Delete venue").frame(maxWidth: .infinity) }
+                    }
+                    .disabled(!canDelete)
+                }
+            }
+            .navigationTitle("Delete venue")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
+        }
+    }
+
+    private func delete() async {
+        working = true
+        defer { working = false }
+        do {
+            try await api.deleteVenue(venue: venue.id,
+                                      confirmName: typed.trimmingCharacters(in: .whitespaces),
+                                      deletedBy: adminName.trimmingCharacters(in: .whitespaces))
+            deleted()
+            dismiss()
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+}
+
+/// History of deleted venues: who deleted which venue and when.
+struct VenueDeletionsView: View {
+    let api: AdminAPI
+    @State private var records: [VenueDeletionRecord] = []
+    @State private var error: String?
+    @State private var loaded = false
+
+    var body: some View {
+        List {
+            if let error { Text(error).foregroundStyle(.red) }
+            if loaded && records.isEmpty && error == nil { Text("No venues have been deleted.").foregroundStyle(.secondary) }
+            ForEach(records) { record in
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(record.name).font(.headline)
+                    Text("Deleted by \(record.deletedBy)").font(.subheadline)
+                    HStack {
+                        if let date = record.deletedDate { Text(date, format: .dateTime.day().month().year().hour().minute()) }
+                        Text("· \(record.objectCount) objects")
+                    }
+                    .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .navigationTitle("Deleted venues")
+        .task { await load() }
+        .refreshable { await load() }
+    }
+
+    private func load() async {
+        do { records = try await api.venueDeletions(); error = nil } catch { self.error = error.localizedDescription }
+        loaded = true
+    }
+}
+
 struct VenuesView: View {
     let api: AdminAPI
     @EnvironmentObject private var session: AdminSession
     @State private var venues: [AdminVenue] = []
     @State private var error: String?
+    @State private var deleting: AdminVenue?
 
     var body: some View {
         List {
@@ -100,7 +200,21 @@ struct VenuesView: View {
                         if let city = venue.city, !city.isEmpty { Text(city).font(.caption).foregroundStyle(.secondary) }
                     }
                 }
+                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                    Button("Delete", role: .destructive) { deleting = venue }
+                }
+                .contextMenu {
+                    Button("Delete venue…", systemImage: "trash", role: .destructive) { deleting = venue }
+                }
             }
+            Section {
+                NavigationLink { VenueDeletionsView(api: api) } label: {
+                    Label("Deleted venues", systemImage: "clock.arrow.circlepath")
+                }
+            }
+        }
+        .sheet(item: $deleting) { venue in
+            DeleteVenueView(api: api, venue: venue) { Task { await load() } }
         }
         .navigationTitle("Venues")
         .navigationDestination(for: AdminVenue.self) { ObjectsView(api: api, venue: $0) }

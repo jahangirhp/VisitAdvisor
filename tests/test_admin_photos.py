@@ -144,6 +144,7 @@ def setup():
             "visual_vectors": [],
             "admin_reference_photos": [],
             "locations": [{"_id": ObjectId(LOCATION), "name": "Museum"}],
+            "venue_deletions": [],
         }.items()
     }
     service = PhotoService(db)
@@ -1505,3 +1506,38 @@ def test_object_details_can_be_edited(setup):
         client.patch(PATH, headers=HEADERS, json={"source_ids": []}).status_code == 422
     )
     assert db["objects"].rows[0]["name"] == "Santa train"
+
+
+def test_venue_delete_needs_typed_name_and_records_who_deleted(setup):
+    client, _, db, *_ = setup
+    venues = "/api/v1/admin/venues"
+    delete = f"{venues}/{LOCATION}/delete"
+    body = {"confirm_name": "Museum", "deleted_by": "Joan"}
+    assert client.post(delete, json=body).status_code == 401
+    wrong = client.post(
+        delete, headers=HEADERS, json={**body, "confirm_name": "museum"}
+    )
+    assert wrong.status_code == 409
+    assert wrong.json()["error"]["code"] == "VENUE_NAME_MISMATCH"
+    assert (
+        client.post(
+            delete, headers=HEADERS, json={"confirm_name": "Museum"}
+        ).status_code
+        == 422
+    )
+    assert db["venue_deletions"].rows == []
+
+    response = client.post(delete, headers=HEADERS, json=body)
+    assert response.status_code == 204, response.text
+    location = db["locations"].rows[0]
+    assert location["status"] == "inactive"  # kept, so it can be restored
+    (record,) = db["venue_deletions"].rows
+    assert record["location_id"] == LOCATION
+    assert record["deleted_by"] == "Joan"
+    assert record["name"] == "Museum"
+    assert record["object_count"] == 1
+    assert record["venue"]["name"] == "Museum"
+    assert client.get(venues, headers=HEADERS).json() == []
+    log = client.get("/api/v1/admin/venue-deletions", headers=HEADERS).json()
+    assert [(r["name"], r["deleted_by"]) for r in log] == [("Museum", "Joan")]
+    assert client.post(delete, headers=HEADERS, json=body).status_code == 404

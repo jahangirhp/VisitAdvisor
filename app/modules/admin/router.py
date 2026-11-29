@@ -2,6 +2,7 @@
 
 import asyncio
 import secrets
+from datetime import UTC, datetime
 from typing import Annotated, Any, Literal, cast
 
 from bson import ObjectId
@@ -128,16 +129,104 @@ async def create_venue(
 async def venues(
     database: Database, offset: Annotated[int, Query(ge=0)] = 0
 ) -> list[dict[str, Any]]:
+    deleted = await deleted_venue_ids(database)
     rows = (
         await database["locations"]
         .find({}, {"name": 1, "city": 1})
         .sort("_id", 1)
-        .skip(offset)
+        .to_list()
+    )
+    rows = [row for row in rows if str(row["_id"]) not in deleted]
+    return [
+        {"id": str(row["_id"]), "name": row["name"], "city": row.get("city", "")}
+        for row in rows[offset : offset + 100]
+    ]
+
+
+async def deleted_venue_ids(database: AsyncDatabase[dict[str, Any]]) -> set[str]:
+    rows = await database["venue_deletions"].find({}, {"location_id": 1}).to_list()
+    return {row["location_id"] for row in rows}
+
+
+class VenueDeletion(BaseModel):
+    """The admin retypes the venue name and says who is deleting it."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    confirm_name: NonBlank = Field(max_length=300)
+    deleted_by: NonBlank = Field(max_length=200)
+
+
+@router.post("/venues/{location_id}/delete", status_code=204)
+async def delete_venue(
+    location_id: str,
+    data: VenueDeletion,
+    request: Request,
+    database: Database,
+    user_agent: Annotated[str | None, Header()] = None,
+) -> Response:
+    """Removes a venue from the admin and visitor apps, the live camera and
+    offline downloads. Nothing is erased: the venue is set inactive and a
+    deletion record (who, when, a snapshot) is kept, so it can be restored."""
+    location_id = validate_id(location_id)
+    venue = await database["locations"].find_one({"_id": ObjectId(location_id)})
+    if venue is None or location_id in await deleted_venue_ids(database):
+        raise ApplicationError("VENUE_NOT_FOUND", "Venue not found.", 404)
+    if data.confirm_name != venue["name"].strip():
+        raise ApplicationError(
+            "VENUE_NAME_MISMATCH",
+            "The name typed does not match the venue name.",
+            409,
+        )
+    snapshot = {k: v for k, v in venue.items() if k != "_id"}
+    now = datetime.now(UTC)
+    await database["venue_deletions"].insert_one(
+        {
+            "location_id": location_id,
+            "name": venue["name"],
+            "deleted_by": data.deleted_by,
+            "deleted_at": now,
+            "user_agent": (user_agent or "")[:300],
+            "object_count": await database["objects"].count_documents(
+                {"location_id": location_id}
+            ),
+            "previous_status": venue.get("status", "active"),
+            "venue": snapshot,
+        }
+    )
+    await database["locations"].update_one(
+        {"_id": ObjectId(location_id)},
+        {"$set": {"status": "inactive", "updated_at": now}},
+    )
+    await refresh_camera(request, location_id, "")
+    return Response(status_code=204)
+
+
+@router.get("/venue-deletions")
+async def venue_deletions(database: Database) -> list[dict[str, Any]]:
+    rows = (
+        await database["venue_deletions"]
+        .find(
+            {},
+            {
+                "location_id": 1,
+                "name": 1,
+                "deleted_by": 1,
+                "deleted_at": 1,
+                "object_count": 1,
+            },
+        )
+        .sort("deleted_at", -1)
         .limit(100)
         .to_list()
     )
     return [
-        {"id": str(row["_id"]), "name": row["name"], "city": row.get("city", "")}
+        {
+            "location_id": row["location_id"],
+            "name": row["name"],
+            "deleted_by": row["deleted_by"],
+            "deleted_at": row["deleted_at"].replace(tzinfo=UTC).isoformat(),
+            "object_count": row.get("object_count", 0),
+        }
         for row in rows
     ]
 

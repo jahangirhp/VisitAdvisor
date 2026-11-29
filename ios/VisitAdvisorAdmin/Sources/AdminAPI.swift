@@ -8,6 +8,27 @@ struct AdminVenue: Codable, Identifiable, Hashable {
     let city: String?
 }
 
+/// Who deleted which venue and when (`GET /admin/venue-deletions`).
+struct VenueDeletionRecord: Codable, Identifiable, Hashable {
+    let locationID: String
+    let name: String
+    let deletedBy: String
+    let deletedAt: String
+    let objectCount: Int
+    var id: String { locationID + deletedAt }
+
+    enum CodingKeys: String, CodingKey {
+        case name
+        case locationID = "location_id", deletedBy = "deleted_by", deletedAt = "deleted_at", objectCount = "object_count"
+    }
+
+    var deletedDate: Date? {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter.date(from: deletedAt) ?? ISO8601DateFormatter().date(from: deletedAt)
+    }
+}
+
 /// One row of `GET /admin/venues/{id}/objects` (photo coverage per object).
 struct AdminObjectRow: Codable, Identifiable, Hashable {
     let id: String
@@ -216,6 +237,22 @@ struct AdminAPI: Sendable {
     // Venues & objects
 
     func venues() async throws -> [AdminVenue] { try await get("venues") }
+
+    /// Hides the venue everywhere (admin, visitor app, downloads). The server
+    /// keeps the data and records who deleted it. `confirmName` must match.
+    func deleteVenue(venue: String, confirmName: String, deletedBy: String) async throws {
+        var request = URLRequest(url: adminURL("venues/\(venue)/delete"))
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(["confirm_name": confirmName, "deleted_by": deletedBy])
+        do {
+            _ = try await send(request)
+        } catch let failure as AdminError where failure.status == 405 || (failure.status == 404 && failure.code == "HTTP_ERROR") {
+            throw AdminError.server(code: "NOT_DEPLOYED", message: "The server cannot delete venues yet. Deploy the latest server code first.", status: 404)
+        }
+    }
+
+    func venueDeletions() async throws -> [VenueDeletionRecord] { try await get("venue-deletions") }
 
     func objects(venue: String) async throws -> [AdminObjectRow] {
         let inventory: AdminInventory = try await get("venues/\(venue)/objects")

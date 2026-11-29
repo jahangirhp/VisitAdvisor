@@ -59,13 +59,19 @@ enum VisitAudio {
     /// microphone is the selected input; otherwise `.defaultToSpeaker` sends the
     /// sound to the phone. So pick the glasses' (hands-free) microphone
     /// whenever one is connected: sound and commands both go through them.
+    /// Runs on a background queue: route changes are often posted on the main
+    /// thread, and `setPreferredInput` can block (Xcode's "Hang Risk").
     static func preferGlasses() {
-        let session = AVAudioSession.sharedInstance()
-        guard let headset = session.availableInputs?.first(where: { $0.portType == .bluetoothHFP }) else { return }
-        if session.currentRoute.inputs.first?.portType != .bluetoothHFP {
-            try? session.setPreferredInput(headset)
+        audioQueue.async {
+            let session = AVAudioSession.sharedInstance()
+            guard let headset = session.availableInputs?.first(where: { $0.portType == .bluetoothHFP }) else { return }
+            if session.currentRoute.inputs.first?.portType != .bluetoothHFP {
+                try? session.setPreferredInput(headset)
+            }
         }
     }
+
+    private static let audioQueue = DispatchQueue(label: "visit.audio", qos: .userInitiated)
 
     private static var routeObserver: NSObjectProtocol?
 
