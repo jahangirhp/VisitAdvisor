@@ -14,6 +14,9 @@ packages:
 settings:
   base:
     SWIFT_VERSION: "5.10"
+    # Apple Developer Team used for signing both apps (not a secret).
+    DEVELOPMENT_TEAM: M26HN2299M
+    CODE_SIGN_STYLE: Automatic
     VISITADVISOR_API_BASE_URL: https://visitadvisor-api-t4ckjib5aq-ez.a.run.app
 targets:
   VisitAdvisor:
