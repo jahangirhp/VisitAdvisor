@@ -71,16 +71,17 @@ struct VenueAPIClient: Sendable {
         return location
     }
 
-    /// Prepared visitor text for narration: the introduction as the ~15 s
-    /// summary, story, history, facts and interesting fact as the details.
+    /// Prepared visitor text for narration: the content's spoken summary
+    /// (~15 s; the introduction for content written before summaries existed),
+    /// then story, history and interesting fact as the details.
     /// Online only; nil when offline, not prepared, or the references changed.
     func narration(objectID: String, venueID: String, referenceVersion: String) async -> Narration? {
         struct Text: Decodable { let text: String }
         struct Content: Decodable {
-            let introduction: Text?; let story: Text?; let history: Text?
+            let summary: Text?; let introduction: Text?; let story: Text?; let history: Text?
             let facts: [Text]?; let interestingFact: Text?
             enum CodingKeys: String, CodingKey {
-                case introduction, story, history, facts
+                case summary, introduction, story, history, facts
                 case interestingFact = "interesting_fact"
             }
         }
@@ -101,8 +102,8 @@ struct VenueAPIClient: Sendable {
             details.append(facts.map(\.text).joined(separator: " "))
         }
         if let fact = content.interestingFact?.text { details.append("Did you know? " + fact) }
-        guard let summary = content.introduction?.text ?? details.first else { return nil }
-        if content.introduction == nil { details.removeFirst() }
+        guard let summary = (content.summary ?? content.introduction)?.text ?? details.first else { return nil }
+        if content.summary == nil, content.introduction == nil { details.removeFirst() }
         return Narration(summary: summary, details: details.isEmpty ? nil : details.joined(separator: " "))
     }
 }

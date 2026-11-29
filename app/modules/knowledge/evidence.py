@@ -17,6 +17,7 @@ class ReferencedText(BaseModel):
 
 class ReferencedContent(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    summary: ReferencedText | None
     introduction: ReferencedText | None
     facts: list[ReferencedText] = Field(max_length=5)
     story: ReferencedText | None
@@ -77,6 +78,7 @@ def resolve_content(
         return SupportedText(text=section.text, citations=citations)
 
     return VisitorContent(
+        summary=resolve(content.summary),
         introduction=resolve(content.introduction),
         facts=[item for fact in content.facts if (item := resolve(fact)) is not None],
         story=resolve(content.story),

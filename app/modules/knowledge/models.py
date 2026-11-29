@@ -20,6 +20,9 @@ class SupportedText(BaseModel):
 
 class VisitorContent(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    # Spoken first by the audio guide (~15 s); content written before
+    # visitor-content-v3 has none and the guide uses the introduction.
+    summary: SupportedText | None = None
     introduction: SupportedText | None
     facts: list[SupportedText] = Field(max_length=5)
     story: SupportedText | None

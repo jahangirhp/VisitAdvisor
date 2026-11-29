@@ -51,6 +51,10 @@ def openai_handler(calls):
         catalog = json.loads(body["input"])
         first = next(e["id"] for e in catalog if "Nuremberg" in e["quote"])
         content = {
+            "summary": {
+                "text": "The Santa Train, a clockwork toy from Nuremberg.",
+                "evidence_ids": [first],
+            },
             "introduction": {
                 "text": "A clockwork Santa train from Nuremberg.",
                 "evidence_ids": [first],
@@ -157,6 +161,7 @@ def test_find_accept_write_edit_approve(content):
     assert state["content"]["sections"]["introduction"]["text"].startswith(
         "A clockwork"
     )
+    assert state["content"]["sections"]["summary"]["text"].startswith("The Santa")
     assert state["content"]["review_status"] == "unreviewed"
     citation = state["content"]["sections"]["introduction"]["citations"][0]
     assert citation["source_id"] == source_id and "Nuremberg" in citation["quote"]
@@ -164,8 +169,14 @@ def test_find_accept_write_edit_approve(content):
     edited = client.patch(
         CONTENT,
         headers=HEADERS,
-        json={"introduction": "A tin Santa train.", "facts": ["Made c. 1925."]},
+        json={
+            "summary": "The Santa Train, a tin toy.",
+            "introduction": "A tin Santa train.",
+            "facts": ["Made c. 1925."],
+        },
     ).json()
+    summary = edited["content"]["sections"]["summary"]["text"]
+    assert summary == "The Santa Train, a tin toy."
     assert edited["content"]["edited"] is True
     assert edited["content"]["sections"]["introduction"]["citations"] == [citation]
     assert (

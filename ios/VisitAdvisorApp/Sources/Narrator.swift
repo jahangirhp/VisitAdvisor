@@ -75,25 +75,15 @@ struct Narration: Sendable {
     let summary: String
     let details: String?
 
-    /// Offline: the package description, first sentences as the summary.
+    /// Offline or no prepared content: the package description, read as is
+    /// (the spoken summary and story come from the object's content).
     static func offline(_ exhibit: ExhibitContent) -> Narration {
-        guard let description = exhibit.description, !description.isEmpty else {
-            return Narration(summary: [exhibit.creator.map { "By \($0)." }, exhibit.year.map { $0 + "." }]
-                .compactMap { $0 }.joined(separator: " ").nonEmpty ?? "There is no description of this object yet.",
-                             details: nil)
+        if let description = exhibit.description, !description.isEmpty {
+            return Narration(summary: description, details: nil)
         }
-        var summary: [String] = []
-        var rest: [String] = []
-        for sentence in NaturalVoice.sentences(description) {
-            let words = summary.joined(separator: " ").split(separator: " ").count
-            if rest.isEmpty, summary.isEmpty || words + sentence.split(separator: " ").count <= 40 {
-                summary.append(sentence)
-            } else {
-                rest.append(sentence)
-            }
-        }
-        return Narration(summary: summary.joined(separator: " "),
-                         details: rest.isEmpty ? nil : rest.joined(separator: " "))
+        let byline = [exhibit.creator.map { "By \($0)." }, exhibit.year.map { $0 + "." }].compactMap { $0 }
+        return Narration(summary: byline.joined(separator: " ").nonEmpty ?? "There is no description of this object yet.",
+                         details: nil)
     }
 }
 

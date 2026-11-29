@@ -44,13 +44,14 @@ struct ContentState: Decodable {
     }
 
     struct Sections: Decodable {
+        let summary: Text?
         let introduction: Text?
         let facts: [Text]
         let story: Text?
         let history: Text?
         let interestingFact: Text?
         enum CodingKeys: String, CodingKey {
-            case introduction, facts, story, history
+            case summary, introduction, facts, story, history
             case interestingFact = "interesting_fact"
         }
     }
@@ -77,7 +78,7 @@ struct ContentState: Decodable {
     /// The text a visitor hears: introduction, story (or history).
     var narration: String? {
         guard let sections = content?.sections else { return nil }
-        let parts = [sections.introduction?.text, (sections.story ?? sections.history)?.text].compactMap { $0 }
+        let parts = [(sections.summary ?? sections.introduction)?.text, (sections.story ?? sections.history)?.text].compactMap { $0 }
         return parts.isEmpty ? nil : parts.joined(separator: " ")
     }
 }
@@ -154,7 +155,13 @@ struct ObjectContentSections: View {
                         .buttonStyle(.borderedProminent)
                     }
                 }
-                section("Summary (about 15 seconds)", key: "introduction", content.sections.introduction)
+                if let summary = content.sections.summary {
+                    section("Spoken summary (about 15 seconds)", key: "summary", summary)
+                } else {
+                    Text("No spoken summary yet: tap Write content again to add one. Until then the guide reads the introduction first.")
+                        .font(.caption).foregroundStyle(.orange)
+                }
+                section("Introduction", key: "introduction", content.sections.introduction)
                 ForEach(Array(content.sections.facts.enumerated()), id: \.offset) { index, fact in
                     section("Fact \(index + 1)", key: "fact-\(index)", fact)
                 }

@@ -56,6 +56,7 @@ async def read_experience(
     if hashlib.sha256(serialized.encode()).hexdigest() != prepared.evidence_hash:
         raise CameraFailure("CONTENT_OUTDATED", 409)
     sections = [
+        prepared.content.summary,
         prepared.content.introduction,
         *prepared.content.facts,
         prepared.content.story,

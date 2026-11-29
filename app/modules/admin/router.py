@@ -602,6 +602,7 @@ class SourceDecision(BaseModel):
 
 class ContentEdit(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    summary: NonBlank | None = Field(default=None, max_length=600)
     introduction: NonBlank | None = Field(default=None, max_length=2000)
     story: NonBlank | None = Field(default=None, max_length=4000)
     history: NonBlank | None = Field(default=None, max_length=6000)

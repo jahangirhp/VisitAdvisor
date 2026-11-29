@@ -20,7 +20,7 @@ from app.modules.knowledge.models import PreparedContent
 from app.modules.knowledge.provider import ContentGenerator, GenerationFailure
 from app.modules.knowledge.research import RESEARCH_VERSION, WebResearcher
 
-SECTIONS = ("introduction", "story", "history", "interesting_fact")
+SECTIONS = ("summary", "introduction", "story", "history", "interesting_fact")
 
 
 class ContentService:

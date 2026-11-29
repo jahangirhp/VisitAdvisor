@@ -190,6 +190,7 @@ def response_data():
                         "type": "output_text",
                         "text": json.dumps(
                             {
+                                "summary": None,
                                 "introduction": {
                                     "text": "This painting dates from 1899.",
                                     "evidence_ids": [0],
@@ -338,6 +339,7 @@ def test_numbered_evidence_preserves_exact_quotes():
     catalog = evidence_catalog(json.dumps({SOURCE_ID: raw}))
     response = ReferencedContent.model_validate(
         {
+            "summary": {"text": "A short spoken summary", "evidence_ids": [1]},
             "introduction": {"text": "A visitor introduction", "evidence_ids": [1]},
             "facts": [],
             "story": None,
@@ -347,6 +349,7 @@ def test_numbered_evidence_preserves_exact_quotes():
     )
     resolved = resolve_content(response, catalog)
     assert resolved.introduction.citations[0].quote == raw["description"]
+    assert resolved.summary.citations[0].quote == raw["description"]
     validate_content(resolved, {SOURCE_ID: raw})
     response.introduction.evidence_ids = [999]
     with pytest.raises(ValueError, match="Unknown evidence ID"):

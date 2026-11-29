@@ -30,6 +30,7 @@ def validate_content(
     content: VisitorContent, evidence: dict[str, dict[str, Any]]
 ) -> None:
     sections = [
+        content.summary,
         content.introduction,
         *content.facts,
         content.story,
@@ -47,7 +48,11 @@ def validate_content(
                 citation.quote in value for value in strings(raw)
             ):
                 raise GenerationFailure("INVALID_EVIDENCE_CITATION")
-    for section, maximum in [(content.story, 180), (content.history, 350)]:
+    for section, maximum in [
+        (content.summary, 60),
+        (content.story, 180),
+        (content.history, 350),
+    ]:
         if section and len(section.text.split()) > maximum:
             raise GenerationFailure("CONTENT_TOO_LONG")
 
