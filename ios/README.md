@@ -160,3 +160,31 @@ the glasses and the answer is heard through their microphone. The story is the
 prepared visitor text (introduction + story) when online, otherwise the
 offline description. The same exhibit is not announced again within 5 minutes.
 "Tell the story" on the result card plays it on demand in any mode.
+
+## Voice-first visits
+
+Setup (venue download, glasses connection, permissions, narrator settings) is
+done on screen. During a visit everything important is spoken, and the visitor
+controls the guide by voice (on-device recognition, glasses microphone when
+connected; one voice-chat audio session with echo cancellation for the whole
+visit):
+
+| Say | Does |
+|---|---|
+| what is this | names the current exhibit, offers its story |
+| yes / tell me | tells the story |
+| no / not now | dismisses the question |
+| stop | stops speaking |
+| repeat | repeats the last thing said |
+| tell me more | story, then description |
+| what else is here | names other exhibits recognised in view |
+| pause guide / resume guide | no announcements until resumed |
+| help | lists the commands |
+
+Spoken status: "Guide ready", interruptions (e.g. glasses disconnected),
+missing permissions, and — sparingly — "Not sure what this is" when the view
+stays ambiguous.
+
+Phone camera layout: small video top-right (with the recognised square), the
+exhibit's content below; tap the video for full screen and again to return.
+Glasses mode keeps the full-screen mirror.

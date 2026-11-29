@@ -42,30 +42,34 @@ enum NarratorSettings {
     }
 }
 
-/// Announces recognised exhibits and reads their story.
+/// Announces recognised exhibits and reads their story; voice-first.
 ///
-/// Detection → short chime (plays on the glasses when they are the audio
-/// output) → "Ask first": the exhibit's name and "Would you like to hear its
-/// story?", answered by voice (on-device speech recognition, via the glasses'
-/// microphone when connected) or with the on-screen buttons → story.
+/// Detection → short chime (on the glasses when they are the audio output) →
+/// "Ask first": the exhibit's name and "Would you like to hear its story?",
+/// answered with the voice commands yes / no (or on screen) → story.
 /// "Tell automatically": chime, then the story straight away.
+/// `say(_:)` speaks short status messages (ready, problems, not sure).
 @MainActor
 final class Narrator: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
-    enum Phase: Equatable { case idle, asking(String), listening(String), telling(String) }
+    enum Phase: Equatable { case idle, asking(String), telling(String), speaking }
 
     @Published private(set) var phase: Phase = .idle
-    @Published private(set) var heard = ""
+    /// When the visitor paused the guide by voice: no announcements until resumed.
+    @Published var guidePaused = false
 
     private let synthesizer = AVSpeechSynthesizer()
     private var speechDone: CheckedContinuation<Void, Never>?
     private var chimePlayer: AVAudioPlayer?
-    private let audioEngine = AVAudioEngine()
-    private var recognitionTask: SFSpeechRecognitionTask?
     private var lastAnnounced: [String: Date] = [:]
-    private var current: ExhibitContent?
+    private(set) var current: ExhibitContent?
     private var flow: Task<Void, Never>?
-    /// Optional richer text (introduction + story) fetched online; falls back to
-    /// the offline description.
+    private var lastSpoken = ""
+    private var toldStory: Set<String> = []
+    /// Audio for the whole visit is managed by `VisitAudio` while voice
+    /// commands run; otherwise the narrator activates playback itself.
+    var voiceSessionActive = false
+    /// Richer text (introduction + story) fetched online; falls back to the
+    /// offline description.
     var storyProvider: ((ExhibitContent) async -> String?)?
 
     /// Same exhibit is not announced again within this time.
@@ -78,119 +82,152 @@ final class Narrator: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
 
     var isBusy: Bool { phase != .idle }
 
-    // MARK: Entry points
+    // MARK: Events
 
     func exhibitRecognised(_ exhibit: ExhibitContent) {
+        current = exhibit
         let mode = NarratorSettings.mode
-        guard mode != .off, !isBusy else { return }
+        guard mode != .off, !guidePaused, !isBusy else { return }
         if let last = lastAnnounced[exhibit.id], Date().timeIntervalSince(last) < Self.repeatAfter { return }
         lastAnnounced[exhibit.id] = Date()
-        current = exhibit
         flow = Task { [weak self] in
             guard let self else { return }
             await self.chime()
-            if mode == .automatic {
-                await self.tell(exhibit)
+            if mode == .automatic { await self.tell(exhibit) } else { await self.ask(exhibit) }
+        }
+    }
+
+    /// Short status message; never interrupts a story or a question.
+    func say(_ text: String, chime: Bool = false) {
+        guard !isBusy else { return }
+        flow = Task { [weak self] in
+            guard let self else { return }
+            if chime { await self.chime() }
+            self.phase = .speaking
+            await self.speak(text)
+            if self.phase == .speaking { self.phase = .idle; self.release() }
+        }
+    }
+
+    /// Visitor commands (voice or on-screen).
+    func handle(_ command: VoiceCommand, alsoInView: [ExhibitContent]) {
+        switch command {
+        case .yes:
+            if let exhibit = current, case .asking = phase { startTelling(exhibit) }
+            else if let exhibit = current, phase == .idle { startTelling(exhibit) }
+        case .no:
+            if case .asking = phase { stop(); say("Okay.") }
+        case .stop:
+            stop()
+        case .repeatLast:
+            guard !lastSpoken.isEmpty else { return say("I haven't said anything yet.") }
+            let text = lastSpoken
+            stop()
+            say(text)
+        case .more:
+            guard let exhibit = current else { return say("I don't see an exhibit yet.") }
+            if !toldStory.contains(exhibit.id) { startTelling(exhibit) }
+            else { stop(); say(moreText(exhibit)) }
+        case .whatIsThis:
+            stop()
+            guard let exhibit = current else { return say("I don't see an exhibit yet. Look straight at one and hold still for a moment.") }
+            if toldStory.contains(exhibit.id) {
+                say(introduction(exhibit))
             } else {
-                await self.ask(exhibit)
+                flow = Task { [weak self] in
+                    guard let self else { return }
+                    await self.ask(exhibit, question: self.introduction(exhibit) + " Would you like to hear its story?")
+                }
             }
+        case .whatElse:
+            stop()
+            let names = alsoInView.map(\.name)
+            say(names.isEmpty ? "I don't see any other exhibits right now."
+                : "Also here: " + ListFormatter.localizedString(byJoining: names) + ".")
+        case .pauseGuide:
+            stop()
+            guidePaused = true
+            say("Guide paused. Say resume guide to continue.")
+        case .resumeGuide:
+            guidePaused = false
+            stop()
+            say("Guide on. Look at an exhibit.")
+        case .help:
+            stop()
+            say(VoiceCommand.helpText)
         }
     }
 
     /// On-screen "Tell me".
-    func accept() {
-        guard let exhibit = current else { return }
-        switch phase {
-        case .asking, .listening:
-            stopListening()
-            startTelling(exhibit)
-        default:
-            break
-        }
-    }
+    func accept() { if let exhibit = current { startTelling(exhibit) } }
 
-    /// Manual "Tell the story" from the result card (any mode).
+    /// "Tell the story" button (any mode).
     func tellNow(_ exhibit: ExhibitContent) {
-        stop()
         current = exhibit
         startTelling(exhibit)
     }
 
-    /// On-screen "Not now" / stop button.
     func stop() {
         flow?.cancel()
         flow = nil
-        stopListening()
         if synthesizer.isSpeaking { synthesizer.stopSpeaking(at: .immediate) }
         finishSpeech()
         phase = .idle
-        deactivateAudio()
+        release()
     }
 
     private func startTelling(_ exhibit: ExhibitContent) {
-        flow?.cancel()
-        synthesizer.stopSpeaking(at: .immediate)
-        finishSpeech()
+        stop()
         flow = Task { [weak self] in await self?.tell(exhibit) }
     }
 
     // MARK: Flow
 
-    private func ask(_ exhibit: ExhibitContent) async {
+    private func introduction(_ exhibit: ExhibitContent) -> String {
+        var parts = [exhibit.name + "."]
+        if let creator = exhibit.creator { parts.append("By \(creator).") }
+        if let year = exhibit.year { parts.append(year + ".") }
+        return parts.joined(separator: " ")
+    }
+
+    private func moreText(_ exhibit: ExhibitContent) -> String {
+        if let description = exhibit.description, !description.isEmpty { return description }
+        return "That's all I know about \(exhibit.name)."
+    }
+
+    private func ask(_ exhibit: ExhibitContent, question: String? = nil) async {
         phase = .asking(exhibit.id)
-        await speak("\(exhibit.name). Would you like to hear its story?")
-        guard !Task.isCancelled, phase == .asking(exhibit.id) else { return }
-        if NarratorSettings.voiceAnswer, await Self.speechPermitted() {
-            phase = .listening(exhibit.id)
-            switch await listenForAnswer(seconds: 6) {
-            case .yes: await tell(exhibit)
-            case .no, .none: if !Task.isCancelled { phase = .idle; deactivateAudio() }
-            }
-        } else {
-            // No voice answer: the on-screen buttons stay for a few seconds.
-            try? await Task.sleep(for: .seconds(8))
-            if phase == .asking(exhibit.id) { phase = .idle; deactivateAudio() }
-        }
+        await speak(question ?? "\(exhibit.name). Would you like to hear its story?")
+        // The answer arrives as a voice command; the question stays open briefly.
+        try? await Task.sleep(for: .seconds(8))
+        if !Task.isCancelled, phase == .asking(exhibit.id) { phase = .idle; release() }
     }
 
     private func tell(_ exhibit: ExhibitContent) async {
         guard !Task.isCancelled else { return }
         phase = .telling(exhibit.id)
-        var parts = [exhibit.name]
-        if let creator = exhibit.creator { parts.append("By \(creator).") }
-        if let year = exhibit.year { parts.append(year + ".") }
         let story = await storyProvider?(exhibit) ?? exhibit.description
-        parts.append(story ?? "There is no story for this object yet.")
-        await speak(parts.joined(separator: " "))
-        if !Task.isCancelled, phase == .telling(exhibit.id) { phase = .idle; deactivateAudio() }
+        toldStory.insert(exhibit.id)
+        await speak(introduction(exhibit) + " " + (story ?? "There is no story for this object yet."))
+        if !Task.isCancelled, phase == .telling(exhibit.id) { phase = .idle; release() }
     }
 
     // MARK: Audio
 
-    private func activate(recording: Bool) {
+    private func prepareAudio() {
+        guard !voiceSessionActive else { return }
         let session = AVAudioSession.sharedInstance()
-        do {
-            if recording {
-                // Hands-free profile: glasses microphone and speakers.
-                try session.setCategory(.playAndRecord, mode: .default,
-                                        options: [.allowBluetooth, .allowBluetoothA2DP, .duckOthers, .defaultToSpeaker])
-            } else {
-                // Best quality playback; routes to the glasses when connected.
-                try session.setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
-            }
-            try session.setActive(true)
-        } catch {
-            NSLog("[Narrator] audio session: \(error)")
-        }
+        try? session.setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
+        try? session.setActive(true)
     }
 
-    private func deactivateAudio() {
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    private func release() {
+        if !voiceSessionActive { VisitAudio.deactivate() }
     }
 
     private func chime() async {
         guard NarratorSettings.chime else { return }
-        activate(recording: false)
+        prepareAudio()
         chimePlayer = try? AVAudioPlayer(data: Self.chimeWAV)
         chimePlayer?.volume = 0.8
         chimePlayer?.play()
@@ -222,7 +259,8 @@ final class Narrator: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
 
     private func speak(_ text: String) async {
         guard !Task.isCancelled else { return }
-        activate(recording: false)
+        prepareAudio()
+        lastSpoken = text
         let utterance = AVSpeechUtterance(string: text)
         utterance.voice = NarratorSettings.voice
         utterance.rate = NarratorSettings.rate
@@ -244,72 +282,6 @@ final class Narrator: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
 
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
         Task { @MainActor in self.finishSpeech() }
-    }
-
-    // MARK: Voice answer (on-device speech recognition)
-
-    enum Answer { case yes, no }
-
-    static let yesWords = ["yes", "yeah", "yep", "sure", "okay", "ok", "please", "tell me", "go ahead", "ja", "graag", "oui", "si", "sí"]
-    static let noWords = ["no", "nope", "not now", "skip", "later", "stop", "nee", "non"]
-
-    static func speechPermitted() async -> Bool {
-        let speech: Bool = await withCheckedContinuation { done in
-            SFSpeechRecognizer.requestAuthorization { done.resume(returning: $0 == .authorized) }
-        }
-        guard speech else { return false }
-        return await AVAudioApplication.requestRecordPermission()
-    }
-
-    private func listenForAnswer(seconds: Double) async -> Answer? {
-        guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: NarratorSettings.language)) ?? SFSpeechRecognizer(),
-              recognizer.isAvailable else { return nil }
-        activate(recording: true)
-        let request = SFSpeechAudioBufferRecognitionRequest()
-        request.shouldReportPartialResults = true
-        if recognizer.supportsOnDeviceRecognition { request.requiresOnDeviceRecognition = true }
-        let input = audioEngine.inputNode
-        input.removeTap(onBus: 0)
-        input.installTap(onBus: 0, bufferSize: 1024, format: input.outputFormat(forBus: 0)) { buffer, _ in
-            request.append(buffer)
-        }
-        audioEngine.prepare()
-        guard (try? audioEngine.start()) != nil else { stopListening(); return nil }
-        heard = ""
-        return await withCheckedContinuation { (done: CheckedContinuation<Answer?, Never>) in
-            var finished = false
-            let finish: @MainActor (Answer?) -> Void = { [weak self] answer in
-                guard !finished else { return }
-                finished = true
-                self?.stopListening()
-                done.resume(returning: answer)
-            }
-            recognitionTask = recognizer.recognitionTask(with: request) { result, error in
-                let text = result?.bestTranscription.formattedString.lowercased() ?? ""
-                Task { @MainActor in
-                    self.heard = text
-                    if let answer = Self.answer(in: text) { finish(answer) } else if error != nil { finish(nil) }
-                }
-            }
-            Task { @MainActor in
-                try? await Task.sleep(for: .seconds(seconds))
-                finish(nil)
-            }
-        }
-    }
-
-    static func answer(in text: String) -> Answer? {
-        let words = " " + text.lowercased().filter { $0.isLetter || $0 == " " } + " "
-        if noWords.contains(where: { words.contains(" \($0) ") }) { return .no }
-        if yesWords.contains(where: { words.contains(" \($0) ") }) { return .yes }
-        return nil
-    }
-
-    private func stopListening() {
-        if audioEngine.isRunning { audioEngine.stop() }
-        audioEngine.inputNode.removeTap(onBus: 0)
-        recognitionTask?.cancel()
-        recognitionTask = nil
     }
 }
 
@@ -342,12 +314,10 @@ struct NarratorSettingsView: View {
                     ForEach(NarratorMode.allCases) { Text($0.title).tag($0) }
                 }
                 Toggle("Play a sound", isOn: $chime)
-                if mode == .ask {
-                    Toggle("Answer by voice (yes / no)", isOn: $voiceAnswer)
-                }
+                Toggle("Voice commands", isOn: $voiceAnswer)
             } footer: {
                 Text(mode == .ask
-                     ? "Plays a sound, says the object's name and asks if you want its story. Answer “yes” or “no”, or use the buttons on screen. With Ray-Ban Meta glasses connected, sound and microphone are on the glasses. Speech is recognised on this iPhone."
+                     ? "Plays a sound, says the object's name and asks if you want its story. Answer “yes” or “no”. With Ray-Ban Meta glasses connected, sound and microphone are on the glasses. Speech is recognised on this iPhone. Say “help” during a visit to hear all commands."
                      : mode == .automatic
                      ? "Plays a sound and tells the story straight away, without asking."
                      : "Objects are shown on screen only.")

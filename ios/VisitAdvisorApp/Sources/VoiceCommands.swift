@@ -1,0 +1,197 @@
+import AVFoundation
+import Foundation
+import Speech
+
+/// Spoken commands understood during a visit.
+enum VoiceCommand: Equatable {
+    case yes, no, stop, repeatLast, more, whatIsThis, whatElse, pauseGuide, resumeGuide, help
+
+    /// Phrases per command, lowercase. Short on purpose: a command is a whole
+    /// short utterance, which keeps the narrator's own speech from triggering it.
+    static let phrases: [(VoiceCommand, [String])] = [
+        (.stop, ["stop", "be quiet", "quiet", "silence", "shut up", "stop talking"]),
+        (.pauseGuide, ["pause guide", "pause the guide", "pause", "sleep"]),
+        (.resumeGuide, ["resume guide", "resume the guide", "resume", "wake up", "start guide", "continue"]),
+        (.whatElse, ["what else", "what else is here", "anything else", "what else is there", "what is around"]),
+        (.whatIsThis, ["what is this", "what's this", "what is it", "what am i looking at", "what's that", "what is that"]),
+        (.repeatLast, ["repeat", "again", "say again", "say that again", "repeat that", "pardon"]),
+        (.more, ["more", "tell me more", "more please", "go on", "details"]),
+        (.help, ["help", "what can i say", "commands"]),
+        (.no, ["no", "nope", "not now", "skip", "later", "no thanks", "nee"]),
+        (.yes, ["yes", "yeah", "yep", "sure", "ok", "okay", "please", "tell me", "tell me the story", "go ahead", "yes please", "ja", "graag"]),
+    ]
+
+    static let maximumWords = 5
+
+    /// The command for a whole short utterance, or nil.
+    static func parse(_ text: String) -> VoiceCommand? {
+        let cleaned = text.lowercased()
+            .replacingOccurrences(of: "’", with: "'")
+            .filter { $0.isLetter || $0 == " " || $0 == "'" }
+            .split(separator: " ").joined(separator: " ")
+        let words = cleaned.split(separator: " ").count
+        guard words > 0, words <= maximumWords else { return nil }
+        // Exact phrase first, then a phrase at the end of the utterance
+        // ("okay, tell me" → tell me).
+        for (command, list) in phrases where list.contains(cleaned) { return command }
+        for (command, list) in phrases where list.contains(where: { cleaned.hasSuffix(" " + $0) }) { return command }
+        return nil
+    }
+
+    static let helpText = "You can say: what is this, yes, no, stop, repeat, tell me more, what else is here, pause guide, or resume guide."
+}
+
+/// One audio setup for the whole visit, so speaking and listening never fight
+/// over the session: voice chat mode (echo cancellation, so the guide's own
+/// voice is not heard as a command), hands-free Bluetooth for the glasses'
+/// microphone and speakers, loudspeaker otherwise.
+enum VisitAudio {
+    static func activateForVoice() throws {
+        let session = AVAudioSession.sharedInstance()
+        try session.setCategory(.playAndRecord, mode: .voiceChat,
+                                options: [.allowBluetooth, .allowBluetoothA2DP, .defaultToSpeaker, .duckOthers])
+        try session.setActive(true)
+    }
+
+    static func deactivate() {
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
+}
+
+/// Continuous, on-device command listening. iOS ends a recognition request
+/// after about a minute, so the request is renewed regularly and after every
+/// command; the microphone keeps running between requests.
+@MainActor
+final class VoiceCommandListener: ObservableObject {
+    @Published private(set) var isListening = false
+    @Published private(set) var lastHeard = ""
+    var onCommand: (@MainActor (VoiceCommand) -> Void)?
+    /// Called with every utterance that was not a command (debug display).
+    var onUnrecognised: (@MainActor (String) -> Void)?
+
+    private let engine = AVAudioEngine()
+    private var recognizer: SFSpeechRecognizer?
+    private var request: SFSpeechAudioBufferRecognitionRequest?
+    private var task: SFSpeechRecognitionTask?
+    private var renewal: Task<Void, Never>?
+    private var settle: Task<Void, Never>?
+    private var generation = 0
+
+    enum ListenerError: LocalizedError {
+        case notPermitted, unavailable
+        var errorDescription: String? {
+            switch self {
+            case .notPermitted: "Voice commands need microphone and speech recognition access. Turn them on in Settings, VisitAdvisor."
+            case .unavailable: "Voice commands are not available for this language on this iPhone."
+            }
+        }
+    }
+
+    static func requestPermissions() async -> Bool {
+        let speech: Bool = await withCheckedContinuation { done in
+            SFSpeechRecognizer.requestAuthorization { done.resume(returning: $0 == .authorized) }
+        }
+        guard speech else { return false }
+        return await AVAudioApplication.requestRecordPermission()
+    }
+
+    func start(language: String) async throws {
+        guard !isListening else { return }
+        guard await Self.requestPermissions() else { throw ListenerError.notPermitted }
+        guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: language)) ?? SFSpeechRecognizer(),
+              recognizer.isAvailable else { throw ListenerError.unavailable }
+        self.recognizer = recognizer
+        try VisitAudio.activateForVoice()
+        let input = engine.inputNode
+        input.removeTap(onBus: 0)
+        input.installTap(onBus: 0, bufferSize: 1024, format: input.outputFormat(forBus: 0)) { [weak self] buffer, _ in
+            // Audio thread: hand the buffer to whichever request is current.
+            self?.append(buffer)
+        }
+        engine.prepare()
+        try engine.start()
+        isListening = true
+        renew()
+    }
+
+    func stop() {
+        renewal?.cancel()
+        renewal = nil
+        settle?.cancel()
+        settle = nil
+        requestLock.withLock { currentRequest = nil }
+        task?.cancel()
+        task = nil
+        request?.endAudio()
+        request = nil
+        if engine.isRunning { engine.stop() }
+        engine.inputNode.removeTap(onBus: 0)
+        isListening = false
+    }
+
+    private let requestLock = NSLock()
+    /// The request the audio thread appends to (guarded by `requestLock`).
+    private nonisolated(unsafe) var currentRequest: SFSpeechAudioBufferRecognitionRequest?
+
+    nonisolated private func append(_ buffer: AVAudioPCMBuffer) {
+        requestLock.withLock { currentRequest?.append(buffer) }
+    }
+
+    private func fire(_ command: VoiceCommand) {
+        onCommand?(command)
+        renew()
+    }
+
+    /// Starts a fresh recognition request (clears the transcript).
+    private func renew() {
+        guard isListening, let recognizer else { return }
+        generation += 1
+        let current = generation
+        task?.cancel()
+        request?.endAudio()
+        let request = SFSpeechAudioBufferRecognitionRequest()
+        request.shouldReportPartialResults = true
+        request.taskHint = .confirmation
+        if recognizer.supportsOnDeviceRecognition { request.requiresOnDeviceRecognition = true }
+        self.request = request
+        requestLock.withLock { currentRequest = request }
+        task = recognizer.recognitionTask(with: request) { [weak self] result, error in
+            let text = result?.bestTranscription.formattedString ?? ""
+            let final = result?.isFinal ?? false
+            Task { @MainActor in self?.handle(text: text, final: final, error: error != nil, generation: current) }
+        }
+        renewal?.cancel()
+        renewal = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(50))
+            guard !Task.isCancelled, let self, self.generation == current else { return }
+            self.renew()
+        }
+    }
+
+    private func handle(text: String, final: Bool, error: Bool, generation current: Int) {
+        guard current == generation, isListening else { return }
+        if !text.isEmpty { lastHeard = text }
+        settle?.cancel()
+        if let command = VoiceCommand.parse(text) {
+            if final {
+                fire(command)
+            } else {
+                // Partial results grow word by word ("tell me" → "tell me more"):
+                // act once the words have stopped changing for a moment.
+                settle = Task { [weak self] in
+                    try? await Task.sleep(for: .milliseconds(700))
+                    guard !Task.isCancelled, let self, self.generation == current else { return }
+                    self.fire(command)
+                }
+            }
+            return
+        }
+        // Long transcripts are not commands (often the guide's own voice):
+        // start over so the next short utterance is judged on its own.
+        let words = text.split(separator: " ").count
+        if words > VoiceCommand.maximumWords || final || error {
+            if final, !text.isEmpty { onUnrecognised?(text) }
+            renew()
+        }
+    }
+}

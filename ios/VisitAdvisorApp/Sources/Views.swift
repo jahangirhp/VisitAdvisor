@@ -172,66 +172,34 @@ struct CameraScreen: View {
     @State private var showingDiagnostics = false
     @State private var showingNarrator = false
     @State private var otherExhibit: ExhibitContent?
+    /// Phone camera: small video top-right with content below; tap the video
+    /// for full screen. Glasses: always the full-screen mirror (voice-first).
+    @State private var fullScreenVideo = false
+    @State private var announcedReady = false
+    @State private var unsureSince: Date?
+    @State private var lastUnsureMessage = Date.distantPast
     @StateObject private var narrator = Narrator()
+    @StateObject private var voice = VoiceCommandListener()
 
     init(package: VenuePackage, kind: FrameSourceKind, link: GlassesLink) {
         self.package = package
         _model = StateObject(wrappedValue: RecognitionViewModel(kind: kind, link: link))
     }
 
+    private var isGlasses: Bool { model.glasses != nil }
+
     var body: some View {
-        ZStack {
-            Color.black.ignoresSafeArea()
-            if let glasses = model.glasses {
-                GlassesPreview(source: glasses).ignoresSafeArea()
-            } else {
-                CameraPreview(session: model.camera.session).ignoresSafeArea()
-            }
-            // The recognized frame is the centre square of 224/256 of the buffer's
-            // short side. Both previews are aspect-fill of a 720x1280 portrait buffer.
-            GeometryReader { proxy in
-                let scale = max(proxy.size.width / 720, proxy.size.height / 1280)
-                let side = 720 * scale * 224 / 256
-                RoundedRectangle(cornerRadius: 16)
-                    .stroke(.white.opacity(0.8), lineWidth: 2)
-                    .frame(width: side, height: side)
-                    .position(x: proxy.size.width / 2, y: proxy.size.height / 2)
-            }
-            VStack {
-                HStack {
-                    Button { dismiss() } label: { Image(systemName: "xmark.circle.fill").font(.title) }
-                    Spacer()
-                    Button { showingNarrator = true } label: { Image(systemName: "speaker.wave.2.circle").font(.title2) }
-                    Button { showingDiagnostics = true } label: { Image(systemName: "gauge").font(.title2) }
-                }
-                .foregroundStyle(.white)
-                .padding()
-                Spacer()
-                NarratorBar(narrator: narrator, name: model.exhibitContent?.name)
-                    .padding(.horizontal)
-                ResultCard(state: model.state, content: model.exhibitContent,
-                           open: { showingDetail = true },
-                           tell: { if let content = model.exhibitContent { narrator.tellNow(content) } })
-                    .padding(.horizontal)
-                if !model.alsoInView.isEmpty {
-                    AlsoInViewRow(ids: model.alsoInView, name: { model.content(for: $0)?.name ?? "Object" }) { id in
-                        otherExhibit = model.content(for: id)
-                    }
-                    .padding(.horizontal)
-                }
-                Spacer().frame(height: 12)
-            }
+        Group {
+            if isGlasses || fullScreenVideo { fullScreenLayout } else { splitLayout }
         }
-        .task {
-            let client = VenueAPIClient(baseURL: VenueAPIClient.configuredBaseURL)
-            let venueID = package.manifest.venueID, version = package.manifest.packageVersion
-            narrator.storyProvider = { exhibit in
-                await client.story(objectID: exhibit.id, venueID: venueID, referenceVersion: version)
-            }
-            model.onNewExhibit = { [weak narrator] in narrator?.exhibitRecognised($0) }
-            await model.start(package: package)
+        .task { await startVisit() }
+        .onDisappear {
+            model.stop()
+            voice.stop()
+            narrator.stop()
+            VisitAudio.deactivate()
         }
-        .onDisappear { model.stop(); narrator.stop() }
+        .onChange(of: model.state) { _, state in speakStatus(state) }
         .sheet(item: $otherExhibit) { ExhibitDetailView(content: $0) }
         .sheet(isPresented: $showingNarrator) { NavigationStack { NarratorSettingsView() } }
         .sheet(isPresented: $showingDetail) {
@@ -239,6 +207,217 @@ struct CameraScreen: View {
         }
         .sheet(isPresented: $showingDiagnostics) { DiagnosticsView(model: model, package: package) }
     }
+
+    // MARK: Layouts
+
+    private var video: some View {
+        ZStack {
+            Color.black
+            if let glasses = model.glasses {
+                GlassesPreview(source: glasses)
+            } else {
+                CameraPreview(session: model.camera.session)
+            }
+            AimSquare()
+        }
+    }
+
+    private var fullScreenLayout: some View {
+        ZStack {
+            video.ignoresSafeArea()
+                .onTapGesture { if !isGlasses { withAnimation { fullScreenVideo = false } } }
+            VStack {
+                toolbar.foregroundStyle(.white).padding()
+                Spacer()
+                NarratorBar(narrator: narrator, name: model.exhibitContent?.name).padding(.horizontal)
+                ResultCard(state: model.state, content: model.exhibitContent,
+                           open: { showingDetail = true }, tell: tellCurrent)
+                    .padding(.horizontal)
+                alsoInView.padding(.horizontal)
+                VoiceStatus(voice: voice, paused: narrator.guidePaused).padding(.bottom, 8)
+            }
+        }
+    }
+
+    private var splitLayout: some View {
+        VStack(spacing: 0) {
+            HStack(alignment: .top) {
+                toolbar
+                video
+                    .frame(width: 132, height: 176)
+                    .clipShape(RoundedRectangle(cornerRadius: 14))
+                    .overlay(alignment: .bottomTrailing) {
+                        Image(systemName: "arrow.up.left.and.arrow.down.right")
+                            .font(.caption2).foregroundStyle(.white).padding(6)
+                    }
+                    .onTapGesture { withAnimation { fullScreenVideo = true } }
+                    .accessibilityLabel("Camera view. Double-tap for full screen.")
+            }
+            .padding()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    NarratorBar(narrator: narrator, name: model.exhibitContent?.name)
+                    ExhibitPanel(state: model.state, content: model.exhibitContent,
+                                 tell: tellCurrent, sources: { showingDetail = true })
+                    alsoInView
+                    VoiceStatus(voice: voice, paused: narrator.guidePaused)
+                }
+                .padding(.horizontal)
+            }
+        }
+        .background(Color(.systemBackground))
+    }
+
+    private var toolbar: some View {
+        HStack {
+            Button { dismiss() } label: { Image(systemName: "xmark.circle.fill").font(.title) }
+                .accessibilityLabel("Close")
+            Spacer()
+            Button { showingNarrator = true } label: { Image(systemName: "speaker.wave.2.circle").font(.title2) }
+                .accessibilityLabel("Narrator settings")
+            Button { showingDiagnostics = true } label: { Image(systemName: "gauge").font(.title2) }
+                .accessibilityLabel("Diagnostics")
+        }
+    }
+
+    @ViewBuilder private var alsoInView: some View {
+        if !model.alsoInView.isEmpty {
+            AlsoInViewRow(ids: model.alsoInView, name: { model.content(for: $0)?.name ?? "Object" }) { id in
+                otherExhibit = model.content(for: id)
+            }
+        }
+    }
+
+    private func tellCurrent() {
+        if let content = model.exhibitContent { narrator.tellNow(content) }
+    }
+
+    // MARK: Voice-first visit
+
+    private func startVisit() async {
+        let client = VenueAPIClient(baseURL: VenueAPIClient.configuredBaseURL)
+        let venueID = package.manifest.venueID, version = package.manifest.packageVersion
+        narrator.storyProvider = { exhibit in
+            await client.story(objectID: exhibit.id, venueID: venueID, referenceVersion: version)
+        }
+        model.onNewExhibit = { [weak narrator] in narrator?.exhibitRecognised($0) }
+        voice.onCommand = { [weak narrator, weak model] command in
+            guard let narrator, let model else { return }
+            narrator.handle(command, alsoInView: model.alsoInView.compactMap { model.content(for: $0) })
+        }
+        if NarratorSettings.voiceAnswer {
+            do {
+                try await voice.start(language: NarratorSettings.language)
+                narrator.voiceSessionActive = true
+            } catch {
+                narrator.say(error.localizedDescription)
+            }
+        }
+        await model.start(package: package)
+    }
+
+    /// Everything important is also spoken: the visitor may never look at the screen.
+    private func speakStatus(_ state: RecognitionState) {
+        guard NarratorSettings.mode != .off else { return }
+        switch state {
+        case .ready where !announcedReady:
+            announcedReady = true
+            narrator.say(isGlasses ? "Guide ready. Look at an exhibit." : "Guide ready. Point the camera at an exhibit.", chime: true)
+        case .interrupted(let message):
+            narrator.say(message)
+        case .ambiguous:
+            let now = Date()
+            if unsureSince == nil { unsureSince = now }
+            // Sparingly: only when it stays unsure for a while.
+            if let since = unsureSince, now.timeIntervalSince(since) > 4, now.timeIntervalSince(lastUnsureMessage) > 30,
+               !narrator.guidePaused {
+                lastUnsureMessage = now
+                narrator.say("Not sure what this is. Try moving a little closer, or look straight at it.")
+            }
+        default:
+            unsureSince = nil
+        }
+    }
+}
+
+/// The recognised centre square (224/256 of the 720-wide portrait frame,
+/// shown aspect-fill).
+struct AimSquare: View {
+    var body: some View {
+        GeometryReader { proxy in
+            let scale = max(proxy.size.width / 720, proxy.size.height / 1280)
+            let side = 720 * scale * 224 / 256
+            RoundedRectangle(cornerRadius: min(16, side / 10))
+                .stroke(.white.opacity(0.8), lineWidth: 2)
+                .frame(width: side, height: side)
+                .position(x: proxy.size.width / 2, y: proxy.size.height / 2)
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+/// Content below the small video (phone camera).
+struct ExhibitPanel: View {
+    let state: RecognitionState
+    let content: ExhibitContent?
+    let tell: () -> Void
+    let sources: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let content, state.showsExhibit {
+                Text(state.isConfirmed ? "Identified" : "Possible match").font(.caption).foregroundStyle(.secondary)
+                Text(content.name).font(.title2.bold())
+                if let line = [content.creator, content.year].compactMap({ $0 }).joined(separator: " · ").nilIfEmpty {
+                    Text(line).font(.subheadline).foregroundStyle(.secondary)
+                }
+                HStack {
+                    Button(action: tell) { Label("Tell the story", systemImage: "speaker.wave.2") }
+                        .buttonStyle(.borderedProminent)
+                    if !content.sources.isEmpty { Button("Sources", action: sources).buttonStyle(.bordered) }
+                }
+                if let description = content.description { Text(description).font(.body) }
+            } else {
+                Text(state.message).font(.headline).foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// Small line showing that voice commands are on (and what was heard).
+struct VoiceStatus: View {
+    @ObservedObject var voice: VoiceCommandListener
+    let paused: Bool
+
+    var body: some View {
+        if voice.isListening {
+            Label(paused ? "Guide paused — say “resume guide”" : (voice.lastHeard.isEmpty ? "Listening for commands — say “help”" : "Heard: “\(voice.lastHeard)”"),
+                  systemImage: "mic.fill")
+                .font(.caption).foregroundStyle(.secondary)
+                .padding(.horizontal, 10).padding(.vertical, 6)
+                .background(.thinMaterial, in: Capsule())
+        }
+    }
+}
+
+extension RecognitionState {
+    var showsExhibit: Bool { if case .tentative = self { true } else if case .confirmed = self { true } else { false } }
+
+    var message: String {
+        switch self {
+        case .packageUnavailable: "Download this venue first."
+        case .preparing: "Preparing recognition…"
+        case .ready, .searching: "Point at an exhibit inside the square."
+        case .ambiguous: "Not sure yet — move closer or centre one object."
+        case .interrupted(let message): message
+        case .tentative, .confirmed: ""
+        }
+    }
+}
+
+extension String {
+    var nilIfEmpty: String? { isEmpty ? nil : self }
 }
 
 struct ResultCard: View {
@@ -483,15 +662,12 @@ struct NarratorBar: View {
 
     var body: some View {
         switch narrator.phase {
-        case .idle:
+        case .idle, .speaking:
             EmptyView()
-        case .asking, .listening:
+        case .asking:
             VStack(alignment: .leading, spacing: 8) {
                 Text("Hear the story of \(name ?? "this object")?").font(.headline)
-                if case .listening = narrator.phase {
-                    Label(narrator.heard.isEmpty ? "Listening… say “yes” or “no”" : "“\(narrator.heard)”", systemImage: "mic.fill")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
+                Text("Say “yes” or “no”").font(.caption).foregroundStyle(.secondary)
                 HStack {
                     Button("Tell me") { narrator.accept() }.buttonStyle(.borderedProminent)
                     Button("Not now") { narrator.stop() }.buttonStyle(.bordered)
@@ -502,7 +678,7 @@ struct NarratorBar: View {
             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
         case .telling:
             HStack {
-                Label("Telling the story…", systemImage: "speaker.wave.2.fill")
+                Label("Telling the story… say “stop”", systemImage: "speaker.wave.2.fill")
                 Spacer()
                 Button("Stop") { narrator.stop() }.buttonStyle(.bordered)
             }
