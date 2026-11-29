@@ -691,7 +691,8 @@ struct NarratorBar: View {
             EmptyView()
         case .asking:
             VStack(alignment: .leading, spacing: 8) {
-                Text("Hear more about \(name ?? "this object")?").font(.headline)
+                Text(narrator.asksForStory ? "Hear the story of \(name ?? "this object")?"
+                     : "Hear more about \(name ?? "this object")?").font(.headline)
                 Text("Say “yes” or “no”").font(.caption).foregroundStyle(.secondary)
                 HStack {
                     Button("Tell me") { narrator.accept() }.buttonStyle(.borderedProminent)
