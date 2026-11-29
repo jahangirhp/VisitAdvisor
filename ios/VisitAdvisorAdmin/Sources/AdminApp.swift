@@ -335,6 +335,7 @@ struct ObjectDetailView: View {
     @State private var working = false
     @State private var deletingPhoto: AdminPhoto?
     @State private var editing = false
+    @State private var content: ContentState?
     @StateObject private var narrator = AdminNarrator()
 
     var body: some View {
@@ -354,7 +355,13 @@ struct ObjectDetailView: View {
                         Spacer()
                         Button {
                             if narrator.speaking { narrator.stop() } else {
-                                Task { await narrator.read(detail) { await api.story(venue: venue.id, object: objectID) } }
+                                let draft = content?.narration
+                                Task {
+                                    await narrator.read(detail) {
+                                        if let draft { return draft }
+                                        return await api.story(venue: venue.id, object: objectID)
+                                    }
+                                }
                             }
                         } label: {
                             if narrator.preparing { ProgressView() } else {
@@ -378,6 +385,7 @@ struct ObjectDetailView: View {
                                       delete: { deletingPhoto = photo })
                     }
                 }
+                ObjectContentSections(api: api, venueID: venue.id, objectID: objectID, state: $content)
                 Section {
                     Button { capturing = true } label: { Label("Add photos", systemImage: "camera") }
                     NavigationLink {
@@ -425,6 +433,8 @@ struct ObjectDetailView: View {
 
     private func load() async {
         do { detail = try await api.detail(venue: venue.id, object: objectID); error = nil } catch { self.error = error.localizedDescription }
+        // Content is optional (older servers): failures leave the section empty.
+        content = try? await api.content(venue: venue.id, object: objectID)
     }
 
     private func setObjectEnabled(_ enabled: Bool) async {

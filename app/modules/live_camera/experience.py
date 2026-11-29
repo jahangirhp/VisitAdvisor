@@ -29,7 +29,7 @@ async def read_experience(
 ) -> PreparedContent:
     obj = await database["objects"].find_one(
         {"_id": ObjectId(object_id), "location_id": location_id},
-        {"prepared_content": 1, "source_ids": 1},
+        {"prepared_content": 1, "source_ids": 1, "content_source_ids": 1},
     )
     if obj is None:
         raise CameraFailure("OBJECT_NOT_FOUND", 404)
@@ -37,7 +37,11 @@ async def read_experience(
         raise CameraFailure("CONTENT_NOT_PREPARED", 404)
     prepared = PreparedContent.model_validate(obj["prepared_content"])
     ids = set(prepared.source_ids)
-    if not ids or not ids <= source_ids or not ids <= set(obj.get("source_ids", [])):
+    # Admin content sources (web research) are linked separately so they never
+    # change the object's recognition evidence.
+    content_ids = set(obj.get("content_source_ids", []))
+    linked = set(obj.get("source_ids", [])) | content_ids
+    if not ids or not ids <= (source_ids | content_ids) or not ids <= linked:
         raise CameraFailure("CONTENT_UNAVAILABLE", 503)
     evidence = {}
     for sid in sorted(ids):

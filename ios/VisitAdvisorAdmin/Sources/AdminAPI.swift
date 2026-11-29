@@ -275,6 +275,54 @@ struct AdminAPI: Sendable {
         return parts.isEmpty ? nil : parts.joined(separator: " ")
     }
 
+    // MARK: Content (find sources → accept → write → edit → approve)
+
+    private func contentURL(_ venue: String, _ object: String, _ tail: String = "") -> URL {
+        adminURL("venues/\(venue)/objects/\(object)/content" + tail)
+    }
+
+    private func contentRequest(_ url: URL, method: String, body: Any? = nil, timeout: TimeInterval = 30) async throws -> ContentState {
+        var request = URLRequest(url: url)
+        request.httpMethod = method
+        request.timeoutInterval = timeout
+        if let body {
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        }
+        do {
+            return try JSONDecoder().decode(ContentState.self, from: try await send(request))
+        } catch let failure as AdminError where failure.status == 404 && failure.code == "HTTP_ERROR" || failure.status == 405 {
+            throw AdminError.server(code: "NOT_DEPLOYED", message: "The server does not have content search yet. Deploy the latest server code first.", status: 404)
+        }
+    }
+
+    func content(venue: String, object: String) async throws -> ContentState {
+        try await contentRequest(contentURL(venue, object), method: "GET")
+    }
+
+    /// Web search for pages about the object (can take a minute).
+    func findContent(venue: String, object: String) async throws -> ContentState {
+        try await contentRequest(contentURL(venue, object, "/research"), method: "POST", timeout: 180)
+    }
+
+    func decideSource(venue: String, object: String, candidate: String, accept: Bool) async throws -> ContentState {
+        try await contentRequest(contentURL(venue, object, "/candidates/\(candidate)"), method: "POST",
+                                 body: ["decision": accept ? "accepted" : "rejected"])
+    }
+
+    /// Visitor text from the accepted sources (can take a minute).
+    func writeContent(venue: String, object: String) async throws -> ContentState {
+        try await contentRequest(contentURL(venue, object, "/generate"), method: "POST", timeout: 180)
+    }
+
+    func editContent(venue: String, object: String, changes: [String: Any]) async throws -> ContentState {
+        try await contentRequest(contentURL(venue, object), method: "PATCH", body: changes)
+    }
+
+    func approveContent(venue: String, object: String) async throws -> ContentState {
+        try await contentRequest(contentURL(venue, object, "/approve"), method: "POST")
+    }
+
     /// Disabled objects stay in the collection but are not recognised.
     func setObjectEnabled(venue: String, object: String, enabled: Bool) async throws {
         try await patchEnabled(adminURL("venues/\(venue)/objects/\(object)/recognition"), enabled: enabled)

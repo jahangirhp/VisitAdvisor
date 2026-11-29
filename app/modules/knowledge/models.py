@@ -39,4 +39,7 @@ class PreparedContent(BaseModel):
     generated_at: datetime
     input_tokens: int
     output_tokens: int
-    review_status: Literal["unreviewed"] = "unreviewed"
+    # "approved": a staff member reviewed (and possibly edited) the text.
+    review_status: Literal["unreviewed", "approved"] = "unreviewed"
+    edited: bool = False
+    reviewed_at: datetime | None = None

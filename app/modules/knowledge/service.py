@@ -58,12 +58,23 @@ class KnowledgeService:
         self.sources = database["sources"]
 
     async def prepare(
-        self, object_id: str, generator: ContentGenerator, force: bool = False
+        self,
+        object_id: str,
+        generator: ContentGenerator,
+        force: bool = False,
+        source_ids: list[str] | None = None,
     ) -> Literal["generated", "skipped"]:
+        """`source_ids`: explicit evidence (admin content sources plus the
+        object's own records); by default the object's linked sources."""
         obj = await self.objects.find_one({"_id": ObjectId(validate_id(object_id))})
         if obj is None:
             raise ApplicationError("OBJECT_NOT_FOUND", "Object was not found.", 404)
         ids = obj.get("source_ids", [])
+        if source_ids is not None:
+            allowed = set(ids) | set(obj.get("content_source_ids", []))
+            if not set(source_ids) <= allowed:
+                raise GenerationFailure("INVALID_SOURCE_REFERENCE")
+            ids = source_ids
         if not ids or any(not ObjectId.is_valid(value) for value in ids):
             raise GenerationFailure("MISSING_SOURCE_EVIDENCE")
         evidence: dict[str, dict[str, Any]] = {}
@@ -118,8 +129,11 @@ class KnowledgeService:
         document["generated_at"] = prepared.generated_at
         document["requested_model"] = generator.model
         # Atomic replacement only after validation. Canonical fields remain intact.
+        guard: dict[str, Any] = {"_id": obj["_id"], "prepared_content": old}
+        if source_ids is None:
+            guard["source_ids"] = ids
         updated = await self.objects.update_one(
-            {"_id": obj["_id"], "source_ids": ids, "prepared_content": old},
+            guard,
             {"$set": {"prepared_content": document}},
         )
         if updated.matched_count != 1:

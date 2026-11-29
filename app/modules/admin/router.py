@@ -18,6 +18,7 @@ from app.modules.admin.capture import (
     GuidedCaptureMetadata,
     parse_capture_metadata,
 )
+from app.modules.admin.content import ContentService
 from app.modules.admin.server_capture import (
     AnalysisPrompt,
     AnalysisResult,
@@ -474,3 +475,128 @@ async def prepare(
                 "Install visual dependencies and cached model weights first.",
                 503,
             ) from None
+
+
+# ---------------------------------------------------------------- content
+
+
+def content_clients(request: Request) -> tuple[Any, Any]:
+    """OpenAI client (with key) and a credential-free page downloader."""
+    import httpx
+
+    factory = getattr(request.app.state, "content_clients", None)
+    if factory is not None:
+        return cast(tuple[Any, Any], factory())
+    settings = request.app.state.settings
+    key = settings.openai_api_key
+    if key is None or not key.get_secret_value().strip():
+        raise ApplicationError(
+            "OPENAI_API_KEY_REQUIRED",
+            "Content search is not configured on the server.",
+            503,
+        )
+    openai = httpx.AsyncClient(
+        timeout=120, headers={"Authorization": "Bearer " + key.get_secret_value()}
+    )
+    pages = httpx.AsyncClient(
+        timeout=10,
+        follow_redirects=False,
+        headers={"User-Agent": "VisitAdvisor content research (museum guide)"},
+    )
+    return openai, pages
+
+
+class SourceDecision(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    decision: Literal["accepted", "rejected"]
+
+
+class ContentEdit(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    introduction: NonBlank | None = Field(default=None, max_length=2000)
+    story: NonBlank | None = Field(default=None, max_length=4000)
+    history: NonBlank | None = Field(default=None, max_length=6000)
+    interesting_fact: NonBlank | None = Field(default=None, max_length=1000)
+    facts: list[NonBlank] | None = Field(default=None, max_length=5)
+
+
+ContentPath = "/venues/{location_id}/objects/{object_id}/content"
+
+
+@router.get(ContentPath)
+async def content_state(
+    location_id: str, object_id: str, database: Database
+) -> dict[str, Any]:
+    return await ContentService(database).state(
+        validate_id(location_id), validate_id(object_id)
+    )
+
+
+@router.post(ContentPath + "/research")
+async def find_content(
+    location_id: str, object_id: str, request: Request, database: Database
+) -> dict[str, Any]:
+    """Web search (OpenAI) for pages about the object; pages are downloaded by
+    the server and only passages about the object are kept for review."""
+    from app.modules.knowledge.research import WebResearcher
+
+    openai, pages = content_clients(request)
+    async with openai, pages:
+        researcher = WebResearcher(openai, request.app.state.settings.llm_model, pages)
+        return await ContentService(database).research(
+            validate_id(location_id), validate_id(object_id), researcher
+        )
+
+
+@router.post(ContentPath + "/candidates/{candidate_id}")
+async def decide_source(
+    location_id: str,
+    object_id: str,
+    candidate_id: str,
+    decision: SourceDecision,
+    database: Database,
+) -> dict[str, Any]:
+    if not candidate_id.isalnum() or len(candidate_id) > 32:
+        raise ApplicationError("SOURCE_NOT_FOUND", "Source not found.", 404)
+    return await ContentService(database).decide(
+        validate_id(location_id),
+        validate_id(object_id),
+        candidate_id,
+        decision.decision,
+    )
+
+
+@router.post(ContentPath + "/generate")
+async def write_content(
+    location_id: str, object_id: str, request: Request, database: Database
+) -> dict[str, Any]:
+    """Visitor content from the accepted sources; every section cites them."""
+    from app.modules.knowledge.provider import OpenAIContentGenerator
+
+    openai, pages = content_clients(request)
+    async with openai, pages:
+        generator = OpenAIContentGenerator(openai, request.app.state.settings.llm_model)
+        return await ContentService(database).generate(
+            validate_id(location_id), validate_id(object_id), generator
+        )
+
+
+@router.patch(ContentPath)
+async def edit_content(
+    location_id: str, object_id: str, edit: ContentEdit, database: Database
+) -> dict[str, Any]:
+    changes = {field: getattr(edit, field) for field in edit.model_fields_set}
+    if any(value is None for value in changes.values()):
+        raise ApplicationError("REVIEW_REQUIRED", "Sections cannot be empty.", 422)
+    return await ContentService(database).edit(
+        validate_id(location_id), validate_id(object_id), changes
+    )
+
+
+@router.post(ContentPath + "/approve")
+async def approve_content(
+    location_id: str, object_id: str, database: Database
+) -> dict[str, Any]:
+    return await ContentService(database).approve(
+        validate_id(location_id), validate_id(object_id)
+    )
