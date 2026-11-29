@@ -41,10 +41,46 @@ final class RecognitionViewModel: ObservableObject {
     private var generation = 0
     private var loop: Task<Void, Never>?
 
+    private let link: GlassesLink?
+    /// The venue being scanned, kept so glasses mode can restart by itself.
+    private var requestedPackage: VenuePackage?
+    private var recovery: Task<Void, Never>?
+
+    static let putOnGlasses = "Put on your glasses. The guide starts as soon as you wear them."
+
     init(kind: FrameSourceKind = .phone, link: GlassesLink? = nil) {
         self.kind = link == nil ? .phone : kind
+        self.link = link
         glasses = self.kind == .glasses ? link.map(GlassesFrameSource.init(link:)) : nil
         glasses?.onInterrupted = { [weak self] message in self?.interrupt(message) }
+        glasses?.onWaiting = { [weak self] in self?.state = .interrupted(RecognitionViewModel.putOnGlasses) }
+    }
+
+    /// Ends the visit (screen closed): also stops waiting to reconnect.
+    func close() {
+        recovery?.cancel()
+        recovery = nil
+        requestedPackage = nil
+        stop()
+    }
+
+    /// Glasses: after a failure or disconnect, wait until they are worn again
+    /// and start over by itself; the visitor never has to reopen the app.
+    private func scheduleRecovery() {
+        guard kind == .glasses, let link, requestedPackage != nil, recovery == nil else { return }
+        recovery = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            if !link.hasActiveDevice {
+                self?.state = .interrupted(RecognitionViewModel.putOnGlasses)
+                for await active in link.$hasActiveDevice.values where active { break }
+            } else {
+                // Worn but it still failed (e.g. Wi-Fi): retry calmly, not in a loop.
+                try? await Task.sleep(for: .seconds(10))
+            }
+            guard !Task.isCancelled, let self, let package = self.requestedPackage else { return }
+            self.recovery = nil
+            await self.start(package: package)
+        }
     }
 
     func content(for id: String) -> ExhibitContent? {
@@ -64,6 +100,7 @@ final class RecognitionViewModel: ObservableObject {
     }
 
     func start(package: VenuePackage) async {
+        requestedPackage = package
         stop()
         generation += 1
         state = .preparing
@@ -95,8 +132,11 @@ final class RecognitionViewModel: ObservableObject {
                     }
                 }
             }
+        } catch is CancellationError {
+            return
         } catch {
             state = .interrupted(error.localizedDescription)
+            scheduleRecovery()
         }
     }
 
@@ -112,6 +152,7 @@ final class RecognitionViewModel: ObservableObject {
 
     private func interrupt(_ message: String) {
         state = .interrupted(message)
+        scheduleRecovery()
     }
 
     private func apply(_ result: FrameResult) {

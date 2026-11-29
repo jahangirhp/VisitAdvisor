@@ -63,7 +63,12 @@ final class GlassesFrameSource: ObservableObject, FrameSource {
 
     func prepare() async throws {
         guard link.isRegistered else { throw GlassesError.notRegistered }
-        guard link.hasActiveDevice else { throw GlassesError.noGlasses }
+        if !link.hasActiveDevice {
+            // Not worn yet: wait (the visitor may put them on after starting).
+            onWaiting?()
+            for await active in link.$hasActiveDevice.values where active { break }
+            try Task.checkCancellation()
+        }
         if session == nil { try await startSession() }
         guard let session, session.state == .started else { throw GlassesError.sessionTimeout }
 
@@ -155,6 +160,8 @@ final class GlassesFrameSource: ObservableObject, FrameSource {
 
     /// Called when the stream or session ends on its own (glasses removed, out of range, error).
     var onInterrupted: ((String) -> Void)?
+    /// Called when starting has to wait for the glasses to be worn.
+    var onWaiting: (() -> Void)?
 
     private func observe(_ stream: MWDATCamera.Stream) {
         stream.statePublisher.listen { [weak self] state in

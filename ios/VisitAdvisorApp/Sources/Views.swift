@@ -198,7 +198,7 @@ struct CameraScreen: View {
         }
         .task { await startVisit() }
         .onDisappear {
-            model.stop()
+            model.close()
             voice.stop()
             narrator.stop()
             VisitAudio.deactivate()
@@ -333,6 +333,7 @@ struct CameraScreen: View {
             announcedReady = true
             narrator.say(isGlasses ? "Guide ready. Look at an exhibit." : "Guide ready. Point the camera at an exhibit.", chime: true)
         case .interrupted(let message):
+            announcedReady = false  // say "Guide ready" again after reconnecting
             narrator.say(message)
         case .ambiguous:
             let now = Date()
