@@ -191,7 +191,7 @@ struct ObjectContentSections: View {
             } label: {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(title).font(.caption.bold()).foregroundStyle(.secondary)
-                    Text(text.text).foregroundStyle(.primary)
+                    Text(text.text).foregroundStyle(.primary).lineLimit(2)
                     Text("\(text.citations.count) citation\(text.citations.count == 1 ? "" : "s")")
                         .font(.caption2).foregroundStyle(.secondary)
                 }
@@ -240,7 +240,7 @@ struct SourceRow: View {
                     Text(candidate.title).font(.subheadline.bold()).lineLimit(2)
                     Text(candidate.publisher).font(.caption).foregroundStyle(.secondary)
                     if let reason = candidate.reason, !reason.isEmpty {
-                        Text(reason).font(.caption).foregroundStyle(.secondary)
+                        Text(reason).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                     }
                 }
                 Spacer()
@@ -295,6 +295,34 @@ struct EditSectionView: View {
                 }
             }
             .onAppear { text = target.text }
+        }
+    }
+}
+
+/// A few words of a long text, with a button that opens all of it in a sheet.
+struct TextPreview: View {
+    let title: String
+    let text: String
+    var lines = 2
+    @State private var showing = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(text).font(.callout).lineLimit(lines)
+            Button("Show full \(title.lowercased())") { showing = true }
+                .font(.caption).buttonStyle(.borderless)
+        }
+        .sheet(isPresented: $showing) {
+            NavigationStack {
+                ScrollView {
+                    Text(text).frame(maxWidth: .infinity, alignment: .leading).padding()
+                        .textSelection(.enabled)
+                }
+                .navigationTitle(title)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showing = false } } }
+            }
+            .presentationDetents([.medium, .large])
         }
     }
 }

@@ -349,7 +349,9 @@ struct ObjectDetailView: View {
                     LabeledContent("Type", value: detail.type.capitalized)
                     if let creator = detail.creator { LabeledContent("Creator", value: creator) }
                     if let year = detail.year { LabeledContent("Year", value: year) }
-                    if let description = detail.description { Text(description).font(.callout) }
+                    if let description = detail.description {
+                        TextPreview(title: "Description", text: description)
+                    }
                     HStack {
                         Button { editing = true } label: { Label("Edit", systemImage: "pencil") }
                         Spacer()
