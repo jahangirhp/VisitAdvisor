@@ -80,12 +80,15 @@ final class Narrator: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     @Published private(set) var phase: Phase = .idle
     /// When the visitor paused the guide by voice: no announcements until resumed.
     @Published var guidePaused = false
+    /// The current story/question is paused mid-sentence (lock screen,
+    /// glasses tap or on-screen Pause) and continues where it stopped.
+    @Published private(set) var isPaused = false
 
     private let synthesizer = AVSpeechSynthesizer()
     private var speechDone: CheckedContinuation<Void, Never>?
     private var chimePlayer: AVAudioPlayer?
     private var lastAnnounced: [String: Date] = [:]
-    private(set) var current: ExhibitContent?
+    @Published private(set) var current: ExhibitContent?
     private var flow: Task<Void, Never>?
     private var lastSpoken = ""
     private var toldStory: Set<String> = []
@@ -192,7 +195,33 @@ final class Narrator: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
         startTelling(exhibit)
     }
 
+    /// Pauses speech where it is (no new announcements meanwhile: still busy).
+    func pause() {
+        guard isBusy, !isPaused else { return }
+        if synthesizer.isSpeaking { synthesizer.pauseSpeaking(at: .word) }
+        naturalPlayer.pause()
+        isPaused = true
+    }
+
+    func resume() {
+        guard isPaused else { return }
+        isPaused = false
+        if synthesizer.isPaused { synthesizer.continueSpeaking() }
+        naturalPlayer.resume()
+    }
+
+    /// Lock screen / headphone / glasses-tap play: continue a paused story,
+    /// otherwise tell the story of the exhibit in view.
+    func play() {
+        if isPaused { resume() } else if !isBusy, let exhibit = current { startTelling(exhibit) }
+    }
+
+    func togglePlayPause() {
+        if isPaused || !isBusy { play() } else { pause() }
+    }
+
     func stop() {
+        isPaused = false
         flow?.cancel()
         flow = nil
         if synthesizer.isSpeaking { synthesizer.stopSpeaking(at: .immediate) }
@@ -245,7 +274,8 @@ final class Narrator: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
         guard !voiceSessionActive else { return }
         await Task.detached(priority: .userInitiated) {
             let session = AVAudioSession.sharedInstance()
-            try? session.setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
+            // Not mixable: only the "now playing" app gets lock-screen controls.
+            try? session.setCategory(.playback, mode: .spokenAudio)
             try? session.setActive(true)
         }.value
     }

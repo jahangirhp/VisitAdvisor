@@ -223,6 +223,10 @@ final class NaturalSpeechPlayer: @unchecked Sendable {  // used from the narrato
         if engine.isRunning { engine.stop() }
     }
 
+    func pause() { if player.isPlaying { player.pause() } }
+
+    func resume() { if engine.isRunning, !player.isPlaying { player.play() } }
+
     /// Queues the samples now (order preserved); the task ends when they have
     /// played (or the player was stopped).
     private func schedule(_ samples: [Float]) -> Task<Void, Never> {

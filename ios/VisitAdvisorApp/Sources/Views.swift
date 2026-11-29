@@ -182,6 +182,7 @@ struct CameraScreen: View {
     @State private var lastUnsureMessage = Date.distantPast
     @StateObject private var narrator = Narrator()
     @StateObject private var voice = VoiceCommandListener()
+    @State private var nowPlaying: NowPlaying?
 
     init(package: VenuePackage, kind: FrameSourceKind, link: GlassesLink) {
         self.package = package
@@ -201,6 +202,8 @@ struct CameraScreen: View {
             model.close()
             voice.stop()
             narrator.stop()
+            nowPlaying?.close()
+            nowPlaying = nil
             VisitAudio.deactivate()
         }
         .onChange(of: model.state) { _, state in speakStatus(state) }
@@ -305,6 +308,7 @@ struct CameraScreen: View {
             await client.story(objectID: exhibit.id, venueID: venueID, referenceVersion: version)
         }
         model.onNewExhibit = { [weak narrator] in narrator?.exhibitRecognised($0) }
+        nowPlaying = NowPlaying(narrator: narrator, venueName: package.manifest.venueName)
         if NarratorSettings.useNaturalVoice, NaturalVoice.shared.isDownloaded {
             // Load the on-device AI voice in the background; the iPhone voice
             // covers anything said before it is ready.
@@ -699,8 +703,14 @@ struct NarratorBar: View {
             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
         case .telling:
             HStack {
-                Label("Telling the story… say “stop”", systemImage: "speaker.wave.2.fill")
+                Label(narrator.isPaused ? "Paused" : "Telling the story… say “stop”",
+                      systemImage: narrator.isPaused ? "pause.fill" : "speaker.wave.2.fill")
                 Spacer()
+                Button { narrator.togglePlayPause() } label: {
+                    Image(systemName: narrator.isPaused ? "play.fill" : "pause.fill")
+                }
+                .buttonStyle(.bordered)
+                .accessibilityLabel(narrator.isPaused ? "Resume" : "Pause")
                 Button("Stop") { narrator.stop() }.buttonStyle(.bordered)
             }
             .padding()

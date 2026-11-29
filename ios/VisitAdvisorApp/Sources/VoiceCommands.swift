@@ -49,7 +49,8 @@ enum VisitAudio {
     static func activateForVoice() throws {
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(.playAndRecord, mode: .voiceChat,
-                                options: [.allowBluetoothHFP, .allowBluetoothA2DP, .defaultToSpeaker, .duckOthers])
+                                // No .duckOthers: a mixable session gets no lock-screen player.
+                                options: [.allowBluetoothHFP, .allowBluetoothA2DP, .defaultToSpeaker])
         try session.setActive(true)
         preferGlasses()
         observeRoutes()
@@ -106,7 +107,8 @@ enum VisitAudio {
     /// commands the microphone does that. Call off the main thread.
     static func activateForPlayback() throws {
         let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.playback, mode: .spokenAudio, options: [.mixWithOthers])
+        // Not mixable: the guide is the "now playing" app (lock-screen player).
+        try session.setCategory(.playback, mode: .spokenAudio)
         try session.setActive(true)
         startKeepAlive()
     }
