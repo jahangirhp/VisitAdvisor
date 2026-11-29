@@ -49,10 +49,12 @@ struct VenueListView: View {
         }
         .navigationTitle("Venues")
         .toolbar {
-            NavigationLink { NarratorSettingsView() } label: { Image(systemName: "speaker.wave.2") }
+            NavigationLink(value: SettingsPage.narrator) { Image(systemName: "speaker.wave.2") }
             NavigationLink { GlassesSettingsView() } label: { GlassesToolbarIcon() }
         }
         .navigationDestination(for: Venue.self) { VenueView(venue: $0) }
+        // Built only when opened (not on every redraw of the list).
+        .navigationDestination(for: SettingsPage.self) { _ in NarratorSettingsView() }
         .task { await library.refresh() }
         .refreshable { await library.refresh() }
     }
@@ -706,3 +708,5 @@ struct AlsoInViewRow: View {
         }
     }
 }
+
+enum SettingsPage: Hashable { case narrator }

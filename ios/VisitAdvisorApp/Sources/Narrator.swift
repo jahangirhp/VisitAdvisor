@@ -36,10 +36,9 @@ enum NarratorSettings {
         return AVSpeechSynthesisVoice(language: language)
     }
 
-    static var defaultLanguage: String {
-        let preferred = Locale.preferredLanguages.first ?? "en-US"
-        return AVSpeechSynthesisVoice(language: preferred) != nil ? preferred : "en-US"
-    }
+    /// Cheap on purpose (no voice lookup): it is evaluated whenever a view
+    /// using it is created, including at launch.
+    static var defaultLanguage: String { Locale.preferredLanguages.first ?? "en-US" }
 }
 
 /// Announces recognised exhibits and reads their story; voice-first.
@@ -294,16 +293,18 @@ struct NarratorSettingsView: View {
     @AppStorage(NarratorSettings.languageKey) private var language = NarratorSettings.defaultLanguage
     @AppStorage(NarratorSettings.voiceKey) private var voiceID = ""
     @AppStorage(NarratorSettings.rateKey) private var rate: Double = Double(AVSpeechUtteranceDefaultSpeechRate)
-    @State private var tester = AVSpeechSynthesizer()
+    @State private var tester: AVSpeechSynthesizer?  // created on "Test voice" only
+
+    @State private var allVoices: [AVSpeechSynthesisVoice] = []
 
     private var languages: [String] {
-        Array(Set(AVSpeechSynthesisVoice.speechVoices().map(\.language))).sorted {
+        Array(Set(allVoices.map(\.language) + [language])).sorted {
             (Locale.current.localizedString(forIdentifier: $0) ?? $0) < (Locale.current.localizedString(forIdentifier: $1) ?? $1)
         }
     }
 
     private var voices: [AVSpeechSynthesisVoice] {
-        AVSpeechSynthesisVoice.speechVoices().filter { $0.language == language }
+        allVoices.filter { $0.language == language }
             .sorted { ($0.quality.rawValue, $0.name) > ($1.quality.rawValue, $1.name) }
     }
 
@@ -338,11 +339,13 @@ struct NarratorSettingsView: View {
                     Slider(value: $rate, in: Double(AVSpeechUtteranceMinimumSpeechRate)...Double(AVSpeechUtteranceMaximumSpeechRate) * 0.75)
                 }
                 Button("Test voice") {
-                    tester.stopSpeaking(at: .immediate)
+                    let synthesizer = tester ?? AVSpeechSynthesizer()
+                    tester = synthesizer
+                    synthesizer.stopSpeaking(at: .immediate)
                     let utterance = AVSpeechUtterance(string: "This is how your museum guide will sound.")
                     utterance.voice = NarratorSettings.voice
                     utterance.rate = Float(rate)
-                    tester.speak(utterance)
+                    synthesizer.speak(utterance)
                 }
             } header: {
                 Text("Voice")
@@ -351,5 +354,9 @@ struct NarratorSettingsView: View {
             }
         }
         .navigationTitle("Narrator")
+        .task {
+            // Loading the voice list can be slow; do it off the main thread.
+            allVoices = await Task.detached { AVSpeechSynthesisVoice.speechVoices() }.value
+        }
     }
 }
