@@ -30,6 +30,8 @@ final class NaturalVoice: ObservableObject {
     @Published private(set) var state: State = .notDownloaded
     /// Seconds the last load took (download excluded), for the settings screen.
     @Published private(set) var lastLoadSeconds: Double?
+    /// When the current load started (for a live counter in settings).
+    @Published private(set) var loadStarted: Date?
     private var engine: NaturalVoiceEngine?
 
     private static var directory: URL {
@@ -70,13 +72,17 @@ final class NaturalVoice: ObservableObject {
         state = isDownloaded ? .loading : .downloading(0)
         let offline = isDownloaded
         let started = Date()
+        loadStarted = started
+        defer { loadStarted = nil }
         do {
             // Detached: loading compiles the model for the Neural Engine and runs
             // a warm-up sentence. It must never run on the main thread, whatever
             // isolation the library's async functions inherit.
             let model = try await Task.detached(priority: .userInitiated) {
+                // CPU + GPU: skips the Neural Engine compile, which took minutes
+                // (or stalled) on device; synthesis stays faster than speech.
                 try await KokoroTTSModel.fromPretrained(
-                    cacheDir: directory, offlineMode: offline, warmUp: true
+                    cacheDir: directory, offlineMode: offline, computeUnits: .cpuAndGPU, warmUp: true
                 ) { fraction, _ in
                     Task { @MainActor in
                         if case .downloading = NaturalVoice.shared.state { NaturalVoice.shared.state = .downloading(fraction) }

@@ -455,7 +455,16 @@ struct NarratorSettingsView: View {
             }
             removeButton
         case .loading:
-            HStack { ProgressView(); Text("Loading natural voice… The first load after installing can take a minute or more.").font(.caption) }
+            HStack {
+                ProgressView()
+                if let started = natural.loadStarted {
+                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                        Text("Loading natural voice… \(Int(context.date.timeIntervalSince(started))) s").font(.caption).monospacedDigit()
+                    }
+                } else {
+                    Text("Loading natural voice…").font(.caption)
+                }
+            }
         case .ready:
             Label(natural.lastLoadSeconds.map { "Ready, works offline (loaded in \(Int($0.rounded())) s)" } ?? "Ready, works offline",
                   systemImage: "checkmark.circle.fill").foregroundStyle(.green)
