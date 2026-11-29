@@ -242,6 +242,10 @@ class PhotoService:
         )
         return {
             **self.coverage(obj, None if stale else record, photos),
+            # Editable visitor-facing details.
+            "description": obj.get("description"),
+            "creator": obj.get("creator"),
+            "year": None if obj.get("year") is None else str(obj["year"]),
             "stale": stale,
             "sources": [{"id": str(s["_id"]), "title": s["title"]} for s in sources],
             "photos": [
@@ -356,6 +360,19 @@ class PhotoService:
                 "PHOTO_CONFLICT", "Duplicate photo or concurrent upload; refresh.", 409
             ) from None
         return str(result.inserted_id)
+
+    async def edit_object(
+        self, location_id: str, object_id: str, changes: dict[str, Any]
+    ) -> None:
+        """Name, type and visitor text. Recognition data does not depend on
+        these (keypoints exist for every photo), so no re-preparation."""
+        await self.object(location_id, object_id)
+        if not changes:
+            return
+        await self.db["objects"].update_one(
+            {"_id": ObjectId(object_id), "location_id": location_id},
+            {"$set": {**changes, "updated_at": datetime.now(UTC)}},
+        )
 
     async def set_object_enabled(
         self, location_id: str, object_id: str, enabled: bool

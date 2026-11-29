@@ -1,0 +1,137 @@
+import AVFoundation
+import SwiftUI
+
+/// Reads an object's details aloud, as a visitor would hear them, so staff
+/// can check names, pronunciation and text. Uses the most natural installed
+/// iPhone voice (Premium, then Enhanced).
+@MainActor
+final class AdminNarrator: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
+    @Published private(set) var speaking = false
+    @Published private(set) var preparing = false
+    private let synthesizer = AVSpeechSynthesizer()
+
+    override init() {
+        super.init()
+        synthesizer.delegate = self
+    }
+
+    func read(_ detail: AdminObjectDetail, story: () async -> String?) async {
+        stop()
+        preparing = true
+        var parts = [detail.name + "."]
+        if let creator = detail.creator, !creator.isEmpty { parts.append("By \(creator).") }
+        if let year = detail.year, !year.isEmpty { parts.append(year + ".") }
+        parts.append(detail.type.capitalized + ".")
+        if let text = await story() {
+            parts.append(text)
+        } else if let description = detail.description, !description.isEmpty {
+            parts.append(description)
+        } else {
+            parts.append("There is no description yet.")
+        }
+        preparing = false
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio)
+        try? AVAudioSession.sharedInstance().setActive(true)
+        let utterance = AVSpeechUtterance(string: parts.joined(separator: " "))
+        utterance.voice = Self.bestVoice
+        speaking = true
+        synthesizer.speak(utterance)
+    }
+
+    func stop() {
+        if synthesizer.isSpeaking { synthesizer.stopSpeaking(at: .immediate) }
+        speaking = false
+    }
+
+    private static let bestVoice: AVSpeechSynthesisVoice? = {
+        let language = Locale.preferredLanguages.first ?? "en-US"
+        let voices = AVSpeechSynthesisVoice.speechVoices().filter { $0.language == language }
+        return voices.max { $0.quality.rawValue < $1.quality.rawValue } ?? AVSpeechSynthesisVoice(language: language)
+    }()
+
+    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+        Task { @MainActor in self.speaking = false }
+    }
+
+    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
+        Task { @MainActor in self.speaking = false }
+    }
+}
+
+/// Edit name, kind/type and visitor text.
+struct EditObjectView: View {
+    let api: AdminAPI
+    let venueID: String
+    let detail: AdminObjectDetail
+    let saved: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var name: String
+    @State private var kind: ObjectKind
+    @State private var type: String
+    @State private var creator: String
+    @State private var year: String
+    @State private var description: String
+    @State private var saving = false
+    @State private var error: String?
+
+    init(api: AdminAPI, venueID: String, detail: AdminObjectDetail, saved: @escaping () -> Void) {
+        self.api = api
+        self.venueID = venueID
+        self.detail = detail
+        self.saved = saved
+        let kind = ObjectKind.allCases.first { $0.types.contains { $0.value == detail.type.lowercased() } } ?? .object3D
+        _name = State(initialValue: detail.name)
+        _kind = State(initialValue: kind)
+        _type = State(initialValue: detail.type.lowercased())
+        _creator = State(initialValue: detail.creator ?? "")
+        _year = State(initialValue: detail.year ?? "")
+        _description = State(initialValue: detail.description ?? "")
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                TextField("Name", text: $name)
+                Section {
+                    Picker("Kind", selection: $kind) { ForEach(ObjectKind.allCases) { Text($0.title).tag($0) } }
+                        .pickerStyle(.segmented)
+                        .onChange(of: kind) { _, new in
+                            if !new.types.contains(where: { $0.value == type }) { type = new.types[0].value }
+                        }
+                    Picker("Shown to visitors as", selection: $type) {
+                        ForEach(kind.types, id: \.value) { Text($0.label).tag($0.value) }
+                        if !kind.types.contains(where: { $0.value == type }) { Text(type.capitalized).tag(type) }
+                    }
+                } footer: {
+                    Text("Changing the kind changes how it is matched; existing photos keep working.")
+                }
+                Section("Visitor details") {
+                    TextField("Creator", text: $creator)
+                    TextField("Year or period", text: $year)
+                    TextField("Description", text: $description, axis: .vertical).lineLimit(4...12)
+                }
+                if let error { Text(error).foregroundStyle(.red) }
+            }
+            .navigationTitle("Edit object")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") { Task { await save() } }
+                        .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || saving)
+                }
+            }
+        }
+    }
+
+    private func save() async {
+        saving = true
+        defer { saving = false }
+        do {
+            try await api.editObject(venue: venueID, object: detail.id, name: name, type: type,
+                                     description: description, creator: creator, year: year)
+            saved()
+            dismiss()
+        } catch { self.error = error.localizedDescription }
+    }
+}

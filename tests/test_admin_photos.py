@@ -1475,3 +1475,33 @@ def test_device_mask_requires_review_identity_and_matching_mask(setup, change):
     response = upload_mask(client, png_mask(), capture)
     assert response.status_code == 422, response.text
     assert db["admin_reference_photos"].rows == []
+
+
+def test_object_details_can_be_edited(setup):
+    client, _, db, *_ = setup
+    assert client.patch(PATH, json={"name": "New"}).status_code == 401
+    response = client.patch(
+        PATH,
+        headers=HEADERS,
+        json={"name": "  Santa train ", "type": "sculpture", "description": "A toy."},
+    )
+    assert response.status_code == 204, response.text
+    row = db["objects"].rows[0]
+    assert (row["name"], row["type"], row["description"]) == (
+        "Santa train",
+        "sculpture",
+        "A toy.",
+    )
+    detail = client.get(PATH, headers=HEADERS).json()
+    assert detail["name"] == "Santa train" and detail["description"] == "A toy."
+    # Clearing optional text; name and type cannot be blank; unknown fields refused.
+    assert (
+        client.patch(PATH, headers=HEADERS, json={"description": ""}).status_code == 204
+    )
+    assert db["objects"].rows[0]["description"] is None
+    assert client.patch(PATH, headers=HEADERS, json={"name": " "}).status_code == 422
+    assert client.patch(PATH, headers=HEADERS, json={"name": None}).status_code == 422
+    assert (
+        client.patch(PATH, headers=HEADERS, json={"source_ids": []}).status_code == 422
+    )
+    assert db["objects"].rows[0]["name"] == "Santa train"

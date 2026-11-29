@@ -334,6 +334,8 @@ struct ObjectDetailView: View {
     @State private var confirmDelete = false
     @State private var working = false
     @State private var deletingPhoto: AdminPhoto?
+    @State private var editing = false
+    @StateObject private var narrator = AdminNarrator()
 
     var body: some View {
         List {
@@ -344,6 +346,24 @@ struct ObjectDetailView: View {
                         get: { !detail.isDisabled },
                         set: { enabled in Task { await setObjectEnabled(enabled) } }))
                     LabeledContent("Type", value: detail.type.capitalized)
+                    if let creator = detail.creator { LabeledContent("Creator", value: creator) }
+                    if let year = detail.year { LabeledContent("Year", value: year) }
+                    if let description = detail.description { Text(description).font(.callout) }
+                    HStack {
+                        Button { editing = true } label: { Label("Edit", systemImage: "pencil") }
+                        Spacer()
+                        Button {
+                            if narrator.speaking { narrator.stop() } else {
+                                Task { await narrator.read(detail) { await api.story(venue: venue.id, object: objectID) } }
+                            }
+                        } label: {
+                            if narrator.preparing { ProgressView() } else {
+                                Label(narrator.speaking ? "Stop" : "Listen",
+                                      systemImage: narrator.speaking ? "stop.fill" : "speaker.wave.2")
+                            }
+                        }
+                    }
+                    .buttonStyle(.bordered)
                     LabeledContent("Photos", value: "\(detail.prepared) ready, \(detail.pending) waiting · target \(detail.target)")
                     if detail.pending > 0 {
                         Button("Prepare waiting photos for recognition") { Task { await prepare() } }.disabled(working)
@@ -386,6 +406,12 @@ struct ObjectDetailView: View {
                             isPresented: $confirmDelete, titleVisibility: .visible) {
             Button("Delete permanently", role: .destructive) { Task { await deleteObject() } }
         }
+        .sheet(isPresented: $editing) {
+            if let detail {
+                EditObjectView(api: api, venueID: venue.id, detail: detail) { Task { await load() } }
+            }
+        }
+        .onDisappear { narrator.stop() }
         .confirmationDialog("Delete this photo? It is also removed from recognition. This cannot be undone.",
                             isPresented: Binding(get: { deletingPhoto != nil }, set: { if !$0 { deletingPhoto = nil } }),
                             titleVisibility: .visible) {

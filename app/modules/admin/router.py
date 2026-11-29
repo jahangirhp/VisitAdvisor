@@ -224,6 +224,40 @@ async def refresh_camera(request: Request, location_id: str, object_id: str) -> 
             await references.invalidate()
 
 
+class ObjectEdit(BaseModel):
+    """Only the fields sent are changed; an empty optional text clears it."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    name: NonBlank | None = Field(default=None, max_length=300)
+    type: NonBlank | None = Field(default=None, max_length=100)
+    description: str | None = Field(default=None, max_length=10000)
+    creator: str | None = Field(default=None, max_length=300)
+    year: str | None = Field(default=None, max_length=300)
+
+
+@router.patch("/venues/{location_id}/objects/{object_id}", status_code=204)
+async def edit_object(
+    location_id: str,
+    object_id: str,
+    edit: ObjectEdit,
+    request: Request,
+    service: Service,
+) -> Response:
+    location_id, object_id = validate_id(location_id), validate_id(object_id)
+    changes: dict[str, Any] = {}
+    for field in edit.model_fields_set:
+        value = getattr(edit, field)
+        if field in {"name", "type"}:
+            if value is None:
+                raise ApplicationError("REVIEW_REQUIRED", f"Enter a {field}.", 422)
+            changes[field] = value
+        else:
+            changes[field] = value or None
+    await service.edit_object(location_id, object_id, changes)
+    await refresh_camera(request, location_id, object_id)
+    return Response(status_code=204)
+
+
 class EnabledChange(BaseModel):
     model_config = ConfigDict(extra="forbid")
     enabled: bool

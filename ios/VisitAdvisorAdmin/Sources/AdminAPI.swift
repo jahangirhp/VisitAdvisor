@@ -86,11 +86,14 @@ struct AdminObjectDetail: Codable {
     let sources: [Source]
     let photos: [AdminPhoto]
     let recognitionDisabled: Bool?
+    let description: String?
+    let creator: String?
+    let year: String?
 
     var isDisabled: Bool { recognitionDisabled == true }
 
     enum CodingKeys: String, CodingKey {
-        case id, name, type, target, prepared, pending, missing, stale, sources, photos
+        case id, name, type, target, prepared, pending, missing, stale, sources, photos, description, creator, year
         case recognitionDisabled = "recognition_disabled"
     }
 }
@@ -238,6 +241,38 @@ struct AdminAPI: Sendable {
         var request = URLRequest(url: adminURL("venues/\(venue)/objects/\(object)"))
         request.httpMethod = "DELETE"
         _ = try await send(request)
+    }
+
+    /// Name, type and visitor text; empty optional text clears it.
+    func editObject(venue: String, object: String, name: String, type: String,
+                    description: String, creator: String, year: String) async throws {
+        var request = URLRequest(url: adminURL("venues/\(venue)/objects/\(object)"))
+        request.httpMethod = "PATCH"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode([
+            "name": name, "type": type, "description": description, "creator": creator, "year": year,
+        ])
+        do {
+            _ = try await send(request)
+        } catch let failure as AdminError where failure.status == 405 {
+            throw AdminError.server(code: failure.code ?? "", message: "The server does not support editing yet. Deploy the latest server code first.", status: 405)
+        }
+    }
+
+    /// The prepared visitor story (introduction + story), when the object has one.
+    func story(venue: String, object: String) async -> String? {
+        struct Text: Decodable { let text: String }
+        struct Content: Decodable { let introduction: Text?; let story: Text?; let history: Text? }
+        struct Experience: Decodable { let content: Content }
+        guard let catalog = try? await liveCatalog(venue: venue) else { return nil }
+        var components = URLComponents(url: baseURL.appending(path: "live/objects/\(object)/experience"), resolvingAgainstBaseURL: false)!
+        components.queryItems = [URLQueryItem(name: "location_id", value: venue),
+                                 URLQueryItem(name: "reference_version", value: catalog.referenceVersion)]
+        guard let (data, response) = try? await URLSession.shared.data(from: components.url!),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let experience = try? JSONDecoder().decode(Experience.self, from: data) else { return nil }
+        let parts = [experience.content.introduction, experience.content.story ?? experience.content.history].compactMap { $0?.text }
+        return parts.isEmpty ? nil : parts.joined(separator: " ")
     }
 
     /// Disabled objects stay in the collection but are not recognised.
