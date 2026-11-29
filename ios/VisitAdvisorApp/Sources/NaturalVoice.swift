@@ -71,13 +71,18 @@ final class NaturalVoice: ObservableObject {
         let offline = isDownloaded
         let started = Date()
         do {
-            let model = try await KokoroTTSModel.fromPretrained(
-                cacheDir: directory, offlineMode: offline, warmUp: true
-            ) { fraction, _ in
-                Task { @MainActor in
-                    if case .downloading = NaturalVoice.shared.state { NaturalVoice.shared.state = .downloading(fraction) }
+            // Detached: loading compiles the model for the Neural Engine and runs
+            // a warm-up sentence. It must never run on the main thread, whatever
+            // isolation the library's async functions inherit.
+            let model = try await Task.detached(priority: .userInitiated) {
+                try await KokoroTTSModel.fromPretrained(
+                    cacheDir: directory, offlineMode: offline, warmUp: true
+                ) { fraction, _ in
+                    Task { @MainActor in
+                        if case .downloading = NaturalVoice.shared.state { NaturalVoice.shared.state = .downloading(fraction) }
+                    }
                 }
-            }
+            }.value
             engine = NaturalVoiceEngine(model: model)
             UserDefaults.standard.set(true, forKey: Self.downloadedKey)
             if offline { lastLoadSeconds = Date().timeIntervalSince(started) }
@@ -98,7 +103,10 @@ final class NaturalVoice: ObservableObject {
     /// Mono 24 kHz samples for one piece of text.
     func synthesize(_ text: String, voice: String, speed: Float) async throws -> [Float] {
         guard let engine else { throw NaturalVoiceEngine.Failure.notReady }
-        return try await engine.synthesize(text, voice: voice, speed: speed)
+        // Detached for the same reason as loading: synthesis is heavy.
+        return try await Task.detached(priority: .userInitiated) {
+            try await engine.synthesize(text, voice: voice, speed: speed)
+        }.value
     }
 
     /// Splits text into sentences so speaking can start after the first one.
