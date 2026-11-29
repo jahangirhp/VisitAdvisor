@@ -446,7 +446,22 @@ struct NarratorSettingsView: View {
         case .notDownloaded:
             Button { Task { await natural.prepare() } } label: { Label("Download natural voice (one-time, a few hundred MB)", systemImage: "arrow.down.circle") }
         case .downloading(let fraction):
-            ProgressView(value: fraction) { Text("Downloading natural voice…").font(.caption) }
+            VStack(alignment: .leading, spacing: 6) {
+                ProgressView(value: fraction) {
+                    // Above ~70% the files are downloaded and the model is being
+                    // prepared on this iPhone, which can take a few minutes.
+                    Text(fraction < 0.7 ? "Downloading natural voice… \(Int(fraction * 100))%"
+                         : "Preparing the voice on this iPhone… \(Int(fraction * 100))%")
+                        .font(.caption)
+                }
+                if let started = natural.loadStarted {
+                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                        Text("\(natural.stage.isEmpty ? "Working" : natural.stage) · \(Int(context.date.timeIntervalSince(started))) s")
+                            .font(.caption2).foregroundStyle(.secondary).monospacedDigit()
+                    }
+                }
+                Button("Cancel", role: .cancel) { natural.cancel() }.font(.caption)
+            }
         case .downloaded:
             HStack {
                 Label("Downloaded", systemImage: "checkmark.circle").foregroundStyle(.green)
@@ -464,6 +479,8 @@ struct NarratorSettingsView: View {
                 } else {
                     Text("Loading natural voice…").font(.caption)
                 }
+                Spacer()
+                Button("Cancel") { natural.cancel() }.font(.caption)
             }
         case .ready:
             Label(natural.lastLoadSeconds.map { "Ready, works offline (loaded in \(Int($0.rounded())) s)" } ?? "Ready, works offline",

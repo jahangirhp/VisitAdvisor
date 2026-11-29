@@ -30,6 +30,10 @@ final class NaturalVoice: ObservableObject {
     @Published private(set) var state: State = .notDownloaded
     /// Seconds the last load took (download excluded), for the settings screen.
     @Published private(set) var lastLoadSeconds: Double?
+    /// The library's current step ("Downloading model...", "Loading vocabulary...", …).
+    @Published private(set) var stage = ""
+    private var loadTask: Task<KokoroTTSModel, Error>?
+    private var attempt = 0
     /// When the current load started (for a live counter in settings).
     @Published private(set) var loadStarted: Date?
     private var engine: NaturalVoiceEngine?
@@ -70,6 +74,9 @@ final class NaturalVoice: ObservableObject {
         var excluded = directory
         try? excluded.setResourceValues(resource)
         state = isDownloaded ? .loading : .downloading(0)
+        attempt += 1
+        let current = attempt
+        stage = ""
         let offline = isDownloaded
         let started = Date()
         loadStarted = started
@@ -78,26 +85,42 @@ final class NaturalVoice: ObservableObject {
             // Detached: loading compiles the model for the Neural Engine and runs
             // a warm-up sentence. It must never run on the main thread, whatever
             // isolation the library's async functions inherit.
-            let model = try await Task.detached(priority: .userInitiated) {
+            let task = Task.detached(priority: .userInitiated) {
                 // CPU only: on device the GPU compiler (MPSGraph) rejects one of
                 // this model's transpose ops ("axes in perm tensor must be
                 // unique") and aborts the app; the Neural Engine setting falls
                 // back to the GPU for that op and fails the same way.
                 try await KokoroTTSModel.fromPretrained(
                     cacheDir: directory, offlineMode: offline, computeUnits: .cpuOnly, warmUp: true
-                ) { fraction, _ in
+                ) { fraction, message in
                     Task { @MainActor in
-                        if case .downloading = NaturalVoice.shared.state { NaturalVoice.shared.state = .downloading(fraction) }
+                        let voice = NaturalVoice.shared
+                        voice.stage = message
+                        if case .downloading = voice.state { voice.state = .downloading(fraction) }
                     }
                 }
-            }.value
+            }
+            loadTask = task
+            defer { loadTask = nil }
+            let model = try await task.value
+            guard current == attempt else { return }  // cancelled meanwhile
             engine = NaturalVoiceEngine(model: model)
             UserDefaults.standard.set(true, forKey: Self.downloadedKey)
             if offline { lastLoadSeconds = Date().timeIntervalSince(started) }
             state = .ready
         } catch {
+            guard current == attempt else { return }
             state = .failed(offline ? "The natural voice could not be loaded." : "Download failed. Check the internet connection and try again.")
         }
+    }
+
+    /// Stops waiting for a download or load (the next attempt starts over).
+    func cancel() {
+        attempt += 1  // results of the running attempt are ignored
+        loadTask?.cancel()
+        loadTask = nil
+        state = isDownloaded ? .downloaded : .notDownloaded
+        stage = ""
     }
 
     /// Removes the downloaded model (frees storage).
