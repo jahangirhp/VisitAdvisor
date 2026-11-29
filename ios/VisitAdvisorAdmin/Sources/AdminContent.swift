@@ -154,7 +154,7 @@ struct ObjectContentSections: View {
                         .buttonStyle(.borderedProminent)
                     }
                 }
-                section("Introduction", key: "introduction", content.sections.introduction)
+                section("Summary (about 15 seconds)", key: "introduction", content.sections.introduction)
                 ForEach(Array(content.sections.facts.enumerated()), id: \.offset) { index, fact in
                     section("Fact \(index + 1)", key: "fact-\(index)", fact)
                 }

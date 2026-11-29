@@ -305,7 +305,7 @@ struct CameraScreen: View {
         let client = VenueAPIClient(baseURL: VenueAPIClient.configuredBaseURL)
         let venueID = package.manifest.venueID, version = package.manifest.packageVersion
         narrator.storyProvider = { exhibit in
-            await client.story(objectID: exhibit.id, venueID: venueID, referenceVersion: version)
+            await client.narration(objectID: exhibit.id, venueID: venueID, referenceVersion: version)
         }
         model.onNewExhibit = { [weak narrator] in narrator?.exhibitRecognised($0) }
         nowPlaying = NowPlaying(narrator: narrator, venueName: package.manifest.venueName)
@@ -691,7 +691,7 @@ struct NarratorBar: View {
             EmptyView()
         case .asking:
             VStack(alignment: .leading, spacing: 8) {
-                Text("Hear the story of \(name ?? "this object")?").font(.headline)
+                Text("Hear more about \(name ?? "this object")?").font(.headline)
                 Text("Say “yes” or “no”").font(.caption).foregroundStyle(.secondary)
                 HStack {
                     Button("Tell me") { narrator.accept() }.buttonStyle(.borderedProminent)

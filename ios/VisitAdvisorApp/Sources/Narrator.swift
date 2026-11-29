@@ -69,12 +69,45 @@ enum NarratorSettings {
     static var defaultLanguage: String { Locale.preferredLanguages.first ?? "en-US" }
 }
 
-/// Announces recognised exhibits and reads their story; voice-first.
+/// What the guide says about one exhibit: a ~15-second summary, then on
+/// request the detailed story.
+struct Narration: Sendable {
+    let summary: String
+    let details: String?
+
+    /// Offline: the package description, first sentences as the summary.
+    static func offline(_ exhibit: ExhibitContent) -> Narration {
+        guard let description = exhibit.description, !description.isEmpty else {
+            return Narration(summary: [exhibit.creator.map { "By \($0)." }, exhibit.year.map { $0 + "." }]
+                .compactMap { $0 }.joined(separator: " ").nonEmpty ?? "There is no description of this object yet.",
+                             details: nil)
+        }
+        var summary: [String] = []
+        var rest: [String] = []
+        for sentence in NaturalVoice.sentences(description) {
+            let words = summary.joined(separator: " ").split(separator: " ").count
+            if rest.isEmpty, summary.isEmpty || words + sentence.split(separator: " ").count <= 40 {
+                summary.append(sentence)
+            } else {
+                rest.append(sentence)
+            }
+        }
+        return Narration(summary: summary.joined(separator: " "),
+                         details: rest.isEmpty ? nil : rest.joined(separator: " "))
+    }
+}
+
+private extension String {
+    var nonEmpty: String? { isEmpty ? nil : self }
+}
+
+/// Announces recognised exhibits; voice-first.
 ///
 /// Detection → short chime (on the glasses when they are the audio output) →
-/// "Ask first": the exhibit's name and "Would you like to hear its story?",
-/// answered with the voice commands yes / no (or on screen) → story.
-/// "Tell automatically": chime, then the story straight away.
+/// the exhibit's name and a ~15-second summary → "Would you like to hear
+/// more?" → on yes / more / continue, the detailed story. "Tell
+/// automatically" mode tells the story without asking. "Repeat" replays the
+/// last summary or story, as often as asked.
 /// `say(_:)` speaks short status messages (ready, problems, not sure).
 @MainActor
 final class Narrator: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
@@ -94,14 +127,17 @@ final class Narrator: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     @Published private(set) var current: ExhibitContent?
     private var flow: Task<Void, Never>?
     private var lastSpoken = ""
-    private var toldStory: Set<String> = []
+    private var lastSegment: Segment?
+    private var narrations: [String: Narration] = [:]
+    private var summaryGiven: Set<String> = []
+    private var detailsGiven: Set<String> = []
     private let naturalPlayer = NaturalSpeechPlayer()
     /// Audio for the whole visit is managed by `VisitAudio` while voice
     /// commands run; otherwise the narrator activates playback itself.
     var voiceSessionActive = false
     /// Richer text (introduction + story) fetched online; falls back to the
     /// offline description.
-    var storyProvider: ((ExhibitContent) async -> String?)?
+    var storyProvider: ((ExhibitContent) async -> Narration?)?
 
     /// Same exhibit is not announced again within this time.
     static let repeatAfter: TimeInterval = 300
@@ -124,7 +160,7 @@ final class Narrator: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
         flow = Task { [weak self] in
             guard let self else { return }
             await self.chime()
-            if mode == .automatic { await self.tell(exhibit) } else { await self.ask(exhibit) }
+            await self.present(exhibit, details: mode == .automatic ? .tell : .ask)
         }
     }
 
@@ -144,32 +180,21 @@ final class Narrator: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     func handle(_ command: VoiceCommand, alsoInView: [ExhibitContent]) {
         switch command {
         case .yes:
-            if let exhibit = current, case .asking = phase { startTelling(exhibit) }
-            else if let exhibit = current, phase == .idle { startTelling(exhibit) }
+            if case .asking(let id) = phase, let exhibit = current, exhibit.id == id { startDetails(exhibit) }
+            else if phase == .idle, let exhibit = current { continueWith(exhibit) }
         case .no:
             if case .asking = phase { stop(); say("Okay.") }
         case .stop:
             stop()
         case .repeatLast:
-            guard !lastSpoken.isEmpty else { return say("I haven't said anything yet.") }
-            let text = lastSpoken
-            stop()
-            say(text)
+            repeatLast()
         case .more:
             guard let exhibit = current else { return say("I don't see an exhibit yet.") }
-            if !toldStory.contains(exhibit.id) { startTelling(exhibit) }
-            else { stop(); say(moreText(exhibit)) }
+            continueWith(exhibit)
         case .whatIsThis:
             stop()
             guard let exhibit = current else { return say("I don't see an exhibit yet. Look straight at one and hold still for a moment.") }
-            if toldStory.contains(exhibit.id) {
-                say(introduction(exhibit))
-            } else {
-                flow = Task { [weak self] in
-                    guard let self else { return }
-                    await self.ask(exhibit, question: self.introduction(exhibit) + " Would you like to hear its story?")
-                }
-            }
+            run { await $0.present(exhibit, details: .ask) }
         case .whatElse:
             stop()
             let names = alsoInView.map(\.name)
@@ -180,6 +205,10 @@ final class Narrator: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
             guidePaused = true
             say("Guide paused. Say resume guide to continue.")
         case .resumeGuide:
+            // "Continue" while asking means: yes, tell me more.
+            if !guidePaused, case .asking(let id) = phase, let exhibit = current, exhibit.id == id {
+                return startDetails(exhibit)
+            }
             guidePaused = false
             stop()
             say("Guide on. Look at an exhibit.")
@@ -189,13 +218,14 @@ final class Narrator: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
         }
     }
 
-    /// On-screen "Tell me".
-    func accept() { if let exhibit = current { startTelling(exhibit) } }
+    /// On-screen "Tell me" (the more question).
+    func accept() { if let exhibit = current { startDetails(exhibit) } }
 
-    /// "Tell the story" button (any mode).
+    /// "Tell the story" button (any mode): summary and the full story.
     func tellNow(_ exhibit: ExhibitContent) {
         current = exhibit
-        startTelling(exhibit)
+        stop()
+        run { await $0.present(exhibit, details: .tell) }
     }
 
     /// Pauses speech where it is (no new announcements meanwhile: still busy).
@@ -214,9 +244,9 @@ final class Narrator: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     }
 
     /// Lock screen / headphone / glasses-tap play: continue a paused story,
-    /// otherwise tell the story of the exhibit in view.
+    /// otherwise continue with the exhibit in view.
     func play() {
-        if isPaused { resume() } else if !isBusy, let exhibit = current { startTelling(exhibit) }
+        if isPaused { resume() } else if !isBusy, let exhibit = current { continueWith(exhibit) }
     }
 
     func togglePlayPause() {
@@ -234,40 +264,111 @@ final class Narrator: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
         release()
     }
 
-    private func startTelling(_ exhibit: ExhibitContent) {
-        stop()
-        flow = Task { [weak self] in await self?.tell(exhibit) }
-    }
-
     // MARK: Flow
 
-    private func introduction(_ exhibit: ExhibitContent) -> String {
-        var parts = [exhibit.name + "."]
-        if let creator = exhibit.creator { parts.append("By \(creator).") }
-        if let year = exhibit.year { parts.append(year + ".") }
-        return parts.joined(separator: " ")
+    /// One part of an exhibit's narration; "repeat" replays the last one.
+    private struct Segment {
+        enum Kind { case summary, details }
+        let exhibit: ExhibitContent
+        let kind: Kind
+        let text: String
     }
 
-    private func moreText(_ exhibit: ExhibitContent) -> String {
-        if let description = exhibit.description, !description.isEmpty { return description }
-        return "That's all I know about \(exhibit.name)."
+    private enum AfterSummary { case ask, tell, none }
+
+    private func run(_ body: @escaping @MainActor (Narrator) async -> Void) {
+        flow = Task { [weak self] in if let self { await body(self) } }
     }
 
-    private func ask(_ exhibit: ExhibitContent, question: String? = nil) async {
+    private func narration(for exhibit: ExhibitContent) async -> Narration {
+        if let cached = narrations[exhibit.id] { return cached }
+        let narration = await storyProvider?(exhibit) ?? Narration.offline(exhibit)
+        narrations[exhibit.id] = narration
+        return narration
+    }
+
+    /// "More", "yes" or play: whatever comes next for this exhibit.
+    private func continueWith(_ exhibit: ExhibitContent) {
+        if !summaryGiven.contains(exhibit.id) {
+            stop()
+            run { await $0.present(exhibit, details: .ask) }
+        } else if !detailsGiven.contains(exhibit.id) {
+            startDetails(exhibit)
+        } else {
+            stop()
+            say("That's everything I know about \(exhibit.name). Say repeat to hear it again.")
+        }
+    }
+
+    private func startDetails(_ exhibit: ExhibitContent) {
+        stop()
+        run { await $0.tellDetails(exhibit) }
+    }
+
+    /// Summary (~15 s), then ask about the detailed story (or tell it).
+    private func present(_ exhibit: ExhibitContent, details next: AfterSummary) async {
+        guard !Task.isCancelled else { return }
+        phase = .telling(exhibit.id)
+        let narration = await narration(for: exhibit)
+        guard !Task.isCancelled else { return }
+        let opening = narration.summary.localizedCaseInsensitiveContains(exhibit.name)
+            ? narration.summary : exhibit.name + ". " + narration.summary
+        summaryGiven.insert(exhibit.id)
+        await speakSegment(Segment(exhibit: exhibit, kind: .summary, text: opening))
+        await afterSummary(exhibit, narration: narration, next: next)
+    }
+
+    private func afterSummary(_ exhibit: ExhibitContent, narration: Narration, next: AfterSummary) async {
+        guard !Task.isCancelled, phase == .telling(exhibit.id) else { return }
+        guard narration.details != nil, next != .none else { phase = .idle; release(); return }
+        if next == .tell { return await tellDetails(exhibit) }
         phase = .asking(exhibit.id)
-        await speak(question ?? "\(exhibit.name). Would you like to hear its story?")
+        await speak("Would you like to hear more?")
         // The answer arrives as a voice command; the question stays open briefly.
-        try? await Task.sleep(for: .seconds(8))
+        try? await Task.sleep(for: .seconds(10))
         if !Task.isCancelled, phase == .asking(exhibit.id) { phase = .idle; release() }
     }
 
-    private func tell(_ exhibit: ExhibitContent) async {
+    private func tellDetails(_ exhibit: ExhibitContent) async {
         guard !Task.isCancelled else { return }
         phase = .telling(exhibit.id)
-        let story = await storyProvider?(exhibit) ?? exhibit.description
-        toldStory.insert(exhibit.id)
-        await speak(introduction(exhibit) + " " + (story ?? "There is no story for this object yet."))
+        let narration = await narration(for: exhibit)
+        guard let details = narration.details else {
+            phase = .idle
+            return say("That's all I know about \(exhibit.name).")
+        }
+        detailsGiven.insert(exhibit.id)
+        await speakSegment(Segment(exhibit: exhibit, kind: .details, text: details))
         if !Task.isCancelled, phase == .telling(exhibit.id) { phase = .idle; release() }
+    }
+
+    /// Replays the last summary or story (as often as asked); after a
+    /// repeated summary the "hear more?" question comes again.
+    private func repeatLast() {
+        guard let segment = lastSegment else {
+            guard !lastSpoken.isEmpty else { return say("I haven't said anything yet.") }
+            let text = lastSpoken
+            stop()
+            return say(text)
+        }
+        stop()
+        current = segment.exhibit
+        run { narrator in
+            narrator.phase = .telling(segment.exhibit.id)
+            await narrator.speakSegment(segment)
+            if segment.kind == .summary, !narrator.detailsGiven.contains(segment.exhibit.id) {
+                let narration = await narrator.narration(for: segment.exhibit)
+                await narrator.afterSummary(segment.exhibit, narration: narration, next: .ask)
+            } else if !Task.isCancelled, narrator.phase == .telling(segment.exhibit.id) {
+                narrator.phase = .idle
+                narrator.release()
+            }
+        }
+    }
+
+    private func speakSegment(_ segment: Segment) async {
+        lastSegment = segment
+        await speak(segment.text)
     }
 
     // MARK: Audio
@@ -542,7 +643,7 @@ final class NowPlaying {
             playing = !paused
         case .asking:
             title = exhibit?.name ?? "Exhibit"
-            detail = paused ? "Paused" : "Hear its story? Say yes or no"
+            detail = paused ? "Paused" : "Hear more? Say yes or no"
             playing = !paused
         case .speaking:
             title = "VisitAdvisor guide"
