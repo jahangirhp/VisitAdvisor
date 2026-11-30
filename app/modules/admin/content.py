@@ -218,9 +218,10 @@ class ContentService:
                 "INVALID_EVIDENCE_CITATION": (
                     "The AI cited text that is not in the sources; try again."
                 ),
-                "PROVIDER_ACCESS_DENIED": "The OpenAI key was refused.",
+                "PROVIDER_ACCESS_DENIED": "The AI key was refused.",
                 "PROVIDER_QUOTA_EXHAUSTED": (
-                    "The OpenAI account has no remaining quota."
+                    "The AI account has no quota left (free tier: wait a minute "
+                    "or until tomorrow)."
                 ),
                 "EVIDENCE_TOO_LARGE": "Too much source text; reject some sources.",
             }

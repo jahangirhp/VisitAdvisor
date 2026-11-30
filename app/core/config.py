@@ -1,6 +1,7 @@
 """Central environment configuration, loaded when the application starts."""
 
 from pathlib import Path
+from typing import Literal
 
 from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -25,6 +26,11 @@ class Settings(BaseSettings):
     app_port: int = Field(default=8001, ge=1, le=65535)
     openai_api_key: SecretStr | None = None
     llm_model: str = Field(default="gpt-4.1-mini-2025-04-14", min_length=1)
+    # Content AI for the admin "Write with AI" button: "auto" uses Gemini when
+    # GEMINI_API_KEY is set (free tier), else OpenAI.
+    content_ai: Literal["auto", "openai", "gemini"] = "auto"
+    gemini_api_key: SecretStr | None = None
+    gemini_model: str = Field(default="gemini-2.5-flash", min_length=1)
     embedding_model: str = Field(default="text-embedding-3-small", min_length=1)
     embedding_dimensions: int = Field(default=1536, ge=1, le=3072)
     vector_index_name: str = Field(default="visitadvisor_identity_v1", min_length=1)

@@ -283,3 +283,113 @@ def test_one_tap_ai_reports_search_failure(content):
     response = client.post(CONTENT + "/auto", headers=HEADERS)
     assert response.status_code == 502
     assert response.json()["error"]["code"] == "RESEARCH_FAILED"
+
+
+def gemini_handler(calls, grounding=True):
+    openai = openai_handler([])
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        assert request.headers["x-goog-api-key"] == "free-key"
+        assert "generativelanguage.googleapis.com" in str(request.url)
+        body = json.loads(request.content)
+        calls.append(body)
+        if body.get("tools"):
+            if not grounding:
+                return httpx.Response(429, json={"error": {"code": 429}})
+            chunks = [{"web": {"uri": "https://museum.example/santa", "title": "S"}}]
+            return httpx.Response(
+                200,
+                json={
+                    "candidates": [{"groundingMetadata": {"groundingChunks": chunks}}]
+                },
+            )
+        schema = body["generationConfig"]["responseJsonSchema"]
+        assert "$ref" not in json.dumps(schema)
+        # Reuse the OpenAI fake's answer for the same evidence catalog.
+        fake = openai(
+            httpx.Request(
+                "POST",
+                "https://api.openai.com/v1/responses",
+                json={"input": body["contents"][0]["parts"][0]["text"]},
+            )
+        ).json()
+        text = fake["output"][0]["content"][0]["text"]
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [{"content": {"parts": [{"text": text}]}}],
+                "modelVersion": "gemini-2.5-flash",
+                "usageMetadata": {"promptTokenCount": 5, "candidatesTokenCount": 7},
+            },
+        )
+
+    return handle
+
+
+def free_pages(request: httpx.Request) -> httpx.Response:
+    if request.url.path == "/w/api.php":
+        hits = (
+            [{"title": "Santa train"}] if request.url.host == "en.wikipedia.org" else []
+        )
+        return httpx.Response(200, json={"query": {"search": hits}})
+    if request.url.host == "en.wikipedia.org":
+        return httpx.Response(
+            200,
+            text="<html><title>Santa train - Wikipedia</title><body><p>The Santa train"
+            " is a German clockwork toy from Nuremberg.</p></body></html>",
+            headers={"content-type": "text/html"},
+        )
+    return pages_handler(request)
+
+
+def test_free_gemini_writes_with_wikipedia_and_google(content):
+    client, db, _ = content
+    calls: list[dict] = []
+    client.app.state.content_clients = lambda: (
+        "gemini",
+        httpx.AsyncClient(
+            transport=httpx.MockTransport(gemini_handler(calls)),
+            headers={"x-goog-api-key": "free-key"},
+        ),
+        httpx.AsyncClient(transport=httpx.MockTransport(free_pages)),
+    )
+    state = client.post(CONTENT + "/auto", headers=HEADERS).json()
+    urls = {c["url"] for c in state["research"]["candidates"]}
+    assert urls == {
+        "https://museum.example/santa",
+        "https://en.wikipedia.org/wiki/Santa_train",
+    }
+    assert state["content"]["sections"]["summary"]["text"].startswith("The Santa")
+    assert db["objects"].rows[0]["prepared_content"]["model"] == "gemini-2.5-flash"
+    assert calls[0]["tools"] == [{"google_search": {}}]
+
+
+def test_free_gemini_without_search_grounding_uses_wikipedia(content):
+    client, _, _ = content
+    client.app.state.content_clients = lambda: (
+        "gemini",
+        httpx.AsyncClient(
+            transport=httpx.MockTransport(gemini_handler([], grounding=False)),
+            headers={"x-goog-api-key": "free-key"},
+        ),
+        httpx.AsyncClient(transport=httpx.MockTransport(free_pages)),
+    )
+    state = client.post(CONTENT + "/research", headers=HEADERS).json()
+    assert state["research"]["status"] == "done"
+    assert [c["url"] for c in state["research"]["candidates"]] == [
+        "https://en.wikipedia.org/wiki/Santa_train"
+    ]
+
+
+def test_gemini_is_chosen_when_its_key_is_set(setup):  # noqa: F811 - fixture
+    from pydantic import SecretStr
+
+    from app.modules.admin.router import content_ai
+
+    client, *_ = setup
+    settings = client.app.state.settings
+    settings.gemini_api_key = SecretStr("free-key")
+    request = type("R", (), {"app": client.app})()
+    ai = content_ai(request)
+    assert ai.generator.provider == "gemini" and ai.researcher.provider == "gemini"
+    settings.gemini_api_key = None

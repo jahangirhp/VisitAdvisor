@@ -612,3 +612,18 @@ then name the object and confirm its photo angles before saving. Gallery/native
 camera fallbacks are available inside capture. See the
 [guided capture implementation](docs/28-guided-capture-implementation.md) for local
 model setup, privacy, review requirements and remaining field-test limits.
+
+### Free content AI (Gemini)
+
+The admin "Write with AI" button can run on Google's free Gemini API tier
+instead of OpenAI. Create a key at https://aistudio.google.com/apikey and set
+`GEMINI_API_KEY` on the server (Secret Manager or the Cloud Run environment,
+never in the app). With `CONTENT_AI=auto` (default) the key switches content
+search and writing to Gemini; `CONTENT_AI=openai` forces OpenAI.
+
+Sources come from Wikipedia's free search API (en, nl, de, fr) plus Google
+Search through Gemini when the key's tier allows it; the server still downloads
+every page itself and the text must cite those passages. On the free tier
+Google may use prompts to improve its products; only object names and public
+web text are sent. Free-tier rate limits are low, so write content one object
+at a time.

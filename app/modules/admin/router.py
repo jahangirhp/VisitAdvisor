@@ -621,30 +621,81 @@ async def prepare(
 # ---------------------------------------------------------------- content
 
 
-def content_clients(request: Request) -> tuple[Any, Any]:
-    """OpenAI client (with key) and a credential-free page downloader."""
+class ContentAI:
+    """The configured content AI: a source finder and a writer, plus clients."""
+
+    def __init__(self, provider: str, ai: Any, pages: Any, settings: Any) -> None:
+        from app.modules.knowledge.free import FreeResearcher, GeminiContentGenerator
+        from app.modules.knowledge.provider import OpenAIContentGenerator
+        from app.modules.knowledge.research import WebResearcher
+
+        self.ai, self.pages = ai, pages
+        if provider == "gemini":
+            model = settings.gemini_model
+            self.researcher: Any = FreeResearcher(ai, model, pages)
+            self.generator: Any = GeminiContentGenerator(ai, model)
+        else:
+            model = settings.llm_model
+            self.researcher = WebResearcher(ai, model, pages)
+            self.generator = OpenAIContentGenerator(ai, model)
+
+    async def __aenter__(self) -> "ContentAI":
+        return self
+
+    async def __aexit__(self, *_: object) -> None:
+        await self.ai.aclose()
+        await self.pages.aclose()
+
+
+def content_ai(request: Request) -> ContentAI:
+    """Gemini (free tier) when configured, else OpenAI; a credential-free
+    page downloader either way."""
     import httpx
 
-    factory = getattr(request.app.state, "content_clients", None)
-    if factory is not None:
-        return cast(tuple[Any, Any], factory())
     settings = request.app.state.settings
-    key = settings.openai_api_key
-    if key is None or not key.get_secret_value().strip():
-        raise ApplicationError(
-            "OPENAI_API_KEY_REQUIRED",
-            "Content search is not configured on the server.",
-            503,
-        )
-    openai = httpx.AsyncClient(
-        timeout=120, headers={"Authorization": "Bearer " + key.get_secret_value()}
-    )
+    factory = getattr(request.app.state, "content_clients", None)
+    if factory is not None:  # tests: (ai, pages) is OpenAI, or (provider, ai, pages)
+        made = factory()
+        provider, ai, pages = made if len(made) == 3 else ("openai", *made)
+        return ContentAI(provider, ai, pages, settings)
+
+    def has(key: Any) -> bool:
+        return key is not None and bool(key.get_secret_value().strip())
+
+    choice = settings.content_ai
+    if choice == "auto":
+        choice = "gemini" if has(settings.gemini_api_key) else "openai"
     pages = httpx.AsyncClient(
         timeout=10,
         follow_redirects=False,
         headers={"User-Agent": "VisitAdvisor content research (museum guide)"},
     )
-    return openai, pages
+    if choice == "gemini":
+        if not has(settings.gemini_api_key):
+            raise ApplicationError(
+                "GEMINI_API_KEY_REQUIRED",
+                "Content AI is set to Gemini but GEMINI_API_KEY is missing.",
+                503,
+            )
+        ai = httpx.AsyncClient(
+            timeout=120,
+            headers={"x-goog-api-key": settings.gemini_api_key.get_secret_value()},
+        )
+        return ContentAI("gemini", ai, pages, settings)
+    if not has(settings.openai_api_key):
+        raise ApplicationError(
+            "OPENAI_API_KEY_REQUIRED",
+            "Content search is not configured on the server. Set GEMINI_API_KEY "
+            "(free) or OPENAI_API_KEY.",
+            503,
+        )
+    ai = httpx.AsyncClient(
+        timeout=120,
+        headers={
+            "Authorization": "Bearer " + settings.openai_api_key.get_secret_value()
+        },
+    )
+    return ContentAI("openai", ai, pages, settings)
 
 
 class SourceDecision(BaseModel):
@@ -681,13 +732,9 @@ async def find_content(
 ) -> dict[str, Any]:
     """Web search (OpenAI) for pages about the object; pages are downloaded by
     the server and only passages about the object are kept for review."""
-    from app.modules.knowledge.research import WebResearcher
-
-    openai, pages = content_clients(request)
-    async with openai, pages:
-        researcher = WebResearcher(openai, request.app.state.settings.llm_model, pages)
+    async with content_ai(request) as ai:
         return await ContentService(database).research(
-            validate_id(location_id), validate_id(object_id), researcher
+            validate_id(location_id), validate_id(object_id), ai.researcher
         )
 
 
@@ -697,17 +744,12 @@ async def write_content_with_ai(
 ) -> dict[str, Any]:
     """One tap: web search by name, accept the pages about the object, write
     the visitor text. The text stays unreviewed until staff approve it."""
-    from app.modules.knowledge.provider import OpenAIContentGenerator
-    from app.modules.knowledge.research import WebResearcher
-
-    openai, pages = content_clients(request)
-    model = request.app.state.settings.llm_model
-    async with openai, pages:
+    async with content_ai(request) as ai:
         return await ContentService(database).auto(
             validate_id(location_id),
             validate_id(object_id),
-            WebResearcher(openai, model, pages),
-            OpenAIContentGenerator(openai, model),
+            ai.researcher,
+            ai.generator,
         )
 
 
@@ -734,13 +776,9 @@ async def write_content(
     location_id: str, object_id: str, request: Request, database: Database
 ) -> dict[str, Any]:
     """Visitor content from the accepted sources; every section cites them."""
-    from app.modules.knowledge.provider import OpenAIContentGenerator
-
-    openai, pages = content_clients(request)
-    async with openai, pages:
-        generator = OpenAIContentGenerator(openai, request.app.state.settings.llm_model)
+    async with content_ai(request) as ai:
         return await ContentService(database).generate(
-            validate_id(location_id), validate_id(object_id), generator
+            validate_id(location_id), validate_id(object_id), ai.generator
         )
 
 
