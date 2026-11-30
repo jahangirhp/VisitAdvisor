@@ -416,7 +416,7 @@ struct NewObjectView: View {
                 }
                 Section("Optional") {
                     TextField("Year or period", text: $year)
-                    TextField("Description", text: $description, axis: .vertical).lineLimit(3...6)
+                    TextField("Short description (your own notes)", text: $description, axis: .vertical).lineLimit(3...6)
                 }
                 Section {
                     Toggle(isOn: $writeWithAI) { Label("Write content with AI", systemImage: "sparkles") }

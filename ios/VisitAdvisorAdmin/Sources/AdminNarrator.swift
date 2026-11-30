@@ -168,10 +168,14 @@ struct EditObjectView: View {
                 } footer: {
                     Text("Shown to visitors and used for the AI search. Changing between flat, 3D and room changes how it is matched; existing photos keep working.")
                 }
-                Section("Visitor details") {
+                Section {
                     TextField("Creator", text: $creator)
                     TextField("Year or period", text: $year)
-                    TextField("Description", text: $description, axis: .vertical).lineLimit(4...12)
+                    TextField("Short description (your own notes)", text: $description, axis: .vertical).lineLimit(4...12)
+                } header: {
+                    Text("Basic details")
+                } footer: {
+                    Text("Your own facts, e.g. from the museum's records. They help the AI find the right web pages and are shown on screen under the name. The spoken guide uses the approved intro and topics from the Content section; only if those are missing does it read this description.")
                 }
                 if let error { Text(error).foregroundStyle(.red) }
             }
