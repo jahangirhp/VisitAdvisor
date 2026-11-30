@@ -123,82 +123,114 @@ struct AdminVoiceSettingsView: View {
     }
 }
 
-/// Edit name, kind/type and visitor text.
-struct EditObjectView: View {
+/// The object's details, edited in place on the object page and saved
+/// automatically when you leave a field or pick another type.
+struct ObjectDetailsFields: View {
     let api: AdminAPI
     let venueID: String
     let detail: AdminObjectDetail
     let saved: () -> Void
-    @Environment(\.dismiss) private var dismiss
+
+    private enum Field: Hashable { case name, creator, year, description }
+
     @State private var name: String
     @State private var type: String
     @State private var creator: String
     @State private var year: String
     @State private var description: String
-    @State private var saving = false
+    @State private var lastSaved: [String]
+    @State private var status: String?
     @State private var error: String?
+    @FocusState private var focus: Field?
 
     init(api: AdminAPI, venueID: String, detail: AdminObjectDetail, saved: @escaping () -> Void) {
         self.api = api
         self.venueID = venueID
         self.detail = detail
         self.saved = saved
-        _name = State(initialValue: detail.name)
-        _type = State(initialValue: detail.type.lowercased())
-        _creator = State(initialValue: detail.creator ?? "")
-        _year = State(initialValue: detail.year ?? "")
-        _description = State(initialValue: detail.description ?? "")
+        let values = [detail.name, detail.type.lowercased(), detail.creator ?? "", detail.year ?? "", detail.description ?? ""]
+        _name = State(initialValue: values[0])
+        _type = State(initialValue: values[1])
+        _creator = State(initialValue: values[2])
+        _year = State(initialValue: values[3])
+        _description = State(initialValue: values[4])
+        _lastSaved = State(initialValue: values)
+    }
+
+    private var values: [String] {
+        [name, type, creator, year, description].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
     }
 
     var body: some View {
-        NavigationStack {
-            Form {
-                TextField("Name", text: $name)
-                Section {
-                    Picker("Type", selection: $type) {
-                        ForEach(ObjectKind.allCases) { kind in
-                            Section(kind.title) {
-                                ForEach(kind.types, id: \.value) { Text($0.label).tag($0.value) }
-                            }
-                        }
-                        if !ObjectKind.allCases.contains(where: { $0.types.contains { $0.value == type } }) {
-                            Text(type.capitalized).tag(type)
-                        }
+        Section {
+            TextField("Name", text: $name)
+                .font(.headline)
+                .focused($focus, equals: .name)
+                .submitLabel(.done)
+                .onSubmit { focus = nil }
+            Picker("Type", selection: $type) {
+                ForEach(ObjectKind.allCases) { kind in
+                    Section(kind.title) {
+                        ForEach(kind.types, id: \.value) { Text($0.label).tag($0.value) }
                     }
-                } footer: {
-                    Text("Shown to visitors and used for the AI search. Changing between flat, 3D and room changes how it is matched; existing photos keep working.")
                 }
-                Section {
-                    TextField("Creator", text: $creator)
-                    TextField("Year or period", text: $year)
-                    TextField("Short description (your own notes)", text: $description, axis: .vertical).lineLimit(4...12)
-                } header: {
-                    Text("Basic details")
-                } footer: {
-                    Text("Your own facts, e.g. from the museum's records. They help the AI find the right web pages and are shown on screen under the name. The spoken guide uses the approved intro and topics from the Content section; only if those are missing does it read this description.")
+                if !ObjectKind.allCases.contains(where: { $0.types.contains { $0.value == type } }) {
+                    Text(type.capitalized).tag(type)
                 }
-                if let error { Text(error).foregroundStyle(.red) }
             }
-            .navigationTitle("Edit object")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") { Task { await save() } }
-                        .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || saving)
-                }
+            .onChange(of: type) { _, _ in saveIfChanged() }
+            TextField("Creator", text: $creator)
+                .focused($focus, equals: .creator)
+                .submitLabel(.done)
+                .onSubmit { focus = nil }
+            TextField("Year or period", text: $year)
+                .focused($focus, equals: .year)
+                .submitLabel(.done)
+                .onSubmit { focus = nil }
+            TextField("Short description (your own notes)", text: $description, axis: .vertical)
+                .lineLimit(2...8)
+                .focused($focus, equals: .description)
+            if let error { Text(error).font(.caption).foregroundStyle(.red) }
+        } header: {
+            HStack {
+                Text("Details")
+                Spacer()
+                if let status { Text(status).font(.caption2).textCase(nil) }
+            }
+        } footer: {
+            Text("Tap a field to change it; it saves by itself. Your own facts help the AI find the right web pages and are shown under the name. The guide speaks the approved Content below; it reads the description only if there is none.")
+        }
+        .onChange(of: focus) { _, _ in saveIfChanged() }
+        .toolbar {
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button("Done") { focus = nil }
             }
         }
     }
 
-    private func save() async {
-        saving = true
-        defer { saving = false }
-        do {
-            try await api.editObject(venue: venueID, object: detail.id, name: name, type: type,
-                                     description: description, creator: creator, year: year)
-            saved()
-            dismiss()
-        } catch { self.error = error.localizedDescription }
+    private func saveIfChanged() {
+        let current = values
+        guard current != lastSaved else { return }
+        guard !current[0].isEmpty else {
+            error = "The name can't be empty."
+            return
+        }
+        error = nil
+        status = "Saving…"
+        Task {
+            do {
+                try await api.editObject(venue: venueID, object: detail.id, name: current[0], type: current[1],
+                                         description: current[4], creator: current[2], year: current[3])
+                lastSaved = current
+                status = "Saved"
+                saved()
+                try? await Task.sleep(for: .seconds(2))
+                if status == "Saved" { status = nil }
+            } catch {
+                status = nil
+                self.error = error.localizedDescription
+            }
+        }
     }
 }

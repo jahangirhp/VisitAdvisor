@@ -477,7 +477,6 @@ struct ObjectDetailView: View {
     @State private var confirmDelete = false
     @State private var working = false
     @State private var deletingPhoto: AdminPhoto?
-    @State private var editing = false
     @State private var content: ContentState?
     @StateObject private var narrator = AdminNarrator()
 
@@ -489,14 +488,11 @@ struct ObjectDetailView: View {
                     Toggle("Used for recognition", isOn: Binding(
                         get: { !detail.isDisabled },
                         set: { enabled in Task { await setObjectEnabled(enabled) } }))
-                    LabeledContent("Type", value: detail.type.capitalized)
-                    if let creator = detail.creator { LabeledContent("Creator", value: creator) }
-                    if let year = detail.year { LabeledContent("Year", value: year) }
-                    if let description = detail.description {
-                        TextPreview(title: "Description", text: description)
-                    }
+                }
+                ObjectDetailsFields(api: api, venueID: venue.id, detail: detail) { Task { await load() } }
+                    .id(detail.id)
+                Section {
                     HStack {
-                        Button { editing = true } label: { Label("Edit", systemImage: "pencil") }
                         Spacer()
                         Button {
                             if narrator.speaking { narrator.stop() } else {
@@ -558,11 +554,6 @@ struct ObjectDetailView: View {
         .confirmationDialog("Delete \(detail?.name ?? "this object") and all its photos? This cannot be undone.",
                             isPresented: $confirmDelete, titleVisibility: .visible) {
             Button("Delete permanently", role: .destructive) { Task { await deleteObject() } }
-        }
-        .sheet(isPresented: $editing) {
-            if let detail {
-                EditObjectView(api: api, venueID: venue.id, detail: detail) { Task { await load() } }
-            }
         }
         .onDisappear { narrator.stop() }
         .confirmationDialog("Delete this photo? It is also removed from recognition. This cannot be undone.",
