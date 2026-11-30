@@ -242,12 +242,23 @@ def test_find_accept_write_edit_approve(content):
     story = edited["content"]["sections"]["topics"][1]
     assert story["key"] == "story" and story["text"] == "A tin Christmas train."
     assert story["citations"]  # citations stay attached
+    # A topic the sources did not cover: staff write it, without citations.
+    written = client.patch(
+        CONTENT, headers=HEADERS, json={"topics": {"fun_facts": "It has bells."}}
+    ).json()
+    topics = written["content"]["sections"]["topics"]
+    assert [t["key"] for t in topics] == ["history", "fun_facts", "story"]
+    assert topics[1]["by_staff"] is True and topics[1]["citations"] == []
     assert (
         client.patch(
-            CONTENT, headers=HEADERS, json={"topics": {"fun_facts": "x"}}
+            CONTENT, headers=HEADERS, json={"topics": {"nonsense": "x"}}
         ).status_code
         == 422
     )
+    # A rewrite keeps it, since the AI still leaves that topic empty.
+    rewritten = client.post(CONTENT + "/generate", headers=HEADERS).json()
+    keys = [t["key"] for t in rewritten["content"]["sections"]["topics"]]
+    assert keys == ["history", "fun_facts", "story"]
     summary = edited["content"]["sections"]["summary"]["text"]
     assert summary == "The Santa Train, a tin toy."
     assert edited["content"]["edited"] is True

@@ -70,7 +70,9 @@ class Collection:
             r
             for r in self.rows
             if all(
-                r.get(k) in v["$in"] if isinstance(v, dict) else r.get(k) == v
+                r.get(k) in v["$in"]
+                if isinstance(v, dict) and "$in" in v
+                else r.get(k) == v
                 for k, v in query.items()
             )
         ]

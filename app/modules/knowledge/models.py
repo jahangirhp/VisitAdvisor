@@ -19,9 +19,14 @@ class SupportedText(BaseModel):
 
 
 class TopicText(SupportedText):
-    """Text for one of the venue's content topics (history, fun facts, …)."""
+    """Text for one of the venue's content topics (history, fun facts, …).
+
+    The AI's text always cites its sources. Staff may write a topic the
+    sources did not cover; that text has no citations and `by_staff` set."""
 
     key: str = Field(pattern=r"^[a-z0-9_]{1,40}$")
+    citations: list[Citation] = Field(default_factory=list, max_length=10)
+    by_staff: bool = False
 
 
 class VisitorContent(BaseModel):

@@ -321,6 +321,13 @@ class ContentService:
         from app.modules.knowledge.service import KnowledgeService
 
         obj = await self._object(location_id, object_id)
+        staff_topics = [
+            t
+            for t in ((obj.get("prepared_content") or {}).get("content") or {}).get(
+                "topics", []
+            )
+            if t.get("by_staff")
+        ]
         content_ids = list(obj.get("content_source_ids", []))
         if not content_ids:
             raise ApplicationError(
@@ -362,7 +369,31 @@ class ContentService:
             raise ApplicationError(
                 code, messages.get(code, "Writing the content failed; try again."), 502
             ) from None
+        if staff_topics:
+            await self._keep_staff_topics(location_id, object_id, staff_topics)
         return await self.state(location_id, object_id)
+
+    async def _keep_staff_topics(
+        self, location_id: str, object_id: str, staff: list[dict[str, Any]]
+    ) -> None:
+        """A rewrite keeps topics staff wrote that the AI still left empty."""
+        obj = await self._object(location_id, object_id)
+        prepared = obj.get("prepared_content")
+        if not prepared:
+            return
+        topics = list(prepared["content"].get("topics", []))
+        have = {t["key"] for t in topics}
+        order = [
+            t.key for t in all_topics(await venue_topics(self.db, location_id), obj)
+        ]
+        topics += [t for t in staff if t["key"] not in have and t["key"] in order]
+        rank = {key: i for i, key in enumerate(order)}
+        topics.sort(key=lambda t: rank.get(t["key"], len(rank)))
+        updated = {**prepared, "content": {**prepared["content"], "topics": topics}}
+        PreparedContent.model_validate(updated)
+        await self.objects.update_one(
+            {"_id": obj["_id"]}, {"$set": {"prepared_content": updated}}
+        )
 
     async def auto(
         self,
@@ -464,13 +495,21 @@ class ContentService:
                 if topic["key"] in texts:
                     topic = {**topic, "text": texts.pop(topic["key"])}
                 topics.append(topic)
-            if texts:
+            # A topic the sources did not cover: staff write it themselves.
+            order = [
+                t.key for t in all_topics(await venue_topics(self.db, location_id), obj)
+            ]
+            unknown = [key for key in texts if key not in order]
+            if unknown:
                 raise ApplicationError(
-                    "SECTION_MISSING",
-                    "Only topics the content writer filled can be edited; "
-                    "rewrite to add others.",
-                    422,
+                    "SECTION_MISSING", "That topic is not in this object's menu.", 422
                 )
+            for key, text in texts.items():
+                topics.append(
+                    {"key": key, "text": text, "citations": [], "by_staff": True}
+                )
+            rank = {key: i for i, key in enumerate(order)}
+            topics.sort(key=lambda t: rank.get(t["key"], len(rank)))
             content["topics"] = topics
         if "facts" in changes:
             facts = list(content.get("facts", []))

@@ -155,9 +155,6 @@ struct ObjectContentSections: View {
     @Binding var state: ContentState?
     @State private var working: String?
     @State private var error: String?
-    @State private var editing: EditTarget?
-    @State private var addingTopic = false
-    @State private var newTopic = ""
 
     struct EditTarget: Identifiable {
         let id: String  // section key, or "fact-N"
@@ -171,19 +168,6 @@ struct ObjectContentSections: View {
             // alert and AI follow-up hang on this one row only.
             statusRow
                 .task(id: state?.aiRunning == true) { await followAI() }
-                .sheet(item: $editing) { target in
-                    EditSectionView(target: target) { newText in save(target, newText) }
-                }
-                .alert("Topic for this object", isPresented: $addingTopic) {
-                    TextField("e.g. How it works", text: $newTopic)
-                    Button("Add") {
-                        let label = newTopic.trimmingCharacters(in: .whitespaces)
-                        if !label.isEmpty { setObjectTopics(objectTopicLabels + [label]) }
-                    }
-                    Button("Cancel", role: .cancel) {}
-                } message: {
-                    Text("Then tap Rewrite with AI to write it.")
-                }
             Button {
                 run("AI is searching the web and writing… about 1–2 minutes") {
                     try await api.writeWithAI(venue: venueID, object: objectID)
@@ -253,10 +237,7 @@ struct ObjectContentSections: View {
                     .foregroundStyle(.secondary)
                 }
                 if objectTopicLabels.count < 2 {
-                    Button { newTopic = ""; addingTopic = true } label: {
-                        Label("Add a topic for this object", systemImage: "plus")
-                    }
-                    .font(.caption)
+                    addTopicLink
                 }
             } header: {
                 Text("Topics to write")
@@ -308,10 +289,7 @@ struct ObjectContentSections: View {
                     }
                 }
                 if objectTopicLabels.count < 2 {
-                    Button { newTopic = ""; addingTopic = true } label: {
-                        Label("Add a topic for this object", systemImage: "plus")
-                    }
-                    .font(.caption)
+                    addTopicLink
                 }
                 if content.sections.topics.isEmpty {
                     section("Story (older content)", key: "story", content.sections.story)
@@ -348,32 +326,38 @@ struct ObjectContentSections: View {
         }
     }
 
+    /// One part of the content. Tapping opens its editor as a pushed page (more
+    /// reliable in a List than a sheet). Empty topics can be written by staff.
     @ViewBuilder private func section(_ title: String, key: String, _ text: ContentState.Text?,
                                       missing: String? = nil) -> some View {
-        if text == nil, let missing {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(title).font(.caption.bold()).foregroundStyle(.secondary)
-                Text(missing).font(.caption).foregroundStyle(.orange)
-            }
-        }
         if let text {
-            Button {
-                editing = EditTarget(id: key, title: title, text: text.text)
+            NavigationLink {
+                EditSectionView(target: EditTarget(id: key, title: title, text: text.text)) { save(key, $0) }
             } label: {
-                HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(title).font(.caption.bold()).foregroundStyle(.secondary)
+                    Text(text.text).foregroundStyle(.primary).lineLimit(2)
+                    Text(text.citations.isEmpty ? "Written by you"
+                         : "\(text.citations.count) citation\(text.citations.count == 1 ? "" : "s")")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+        } else if let missing {
+            if key.hasPrefix("topic:") {
+                NavigationLink {
+                    EditSectionView(target: EditTarget(id: key, title: title, text: "")) { save(key, $0) }
+                } label: {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(title).font(.caption.bold()).foregroundStyle(.secondary)
-                        Text(text.text).foregroundStyle(.primary).lineLimit(2)
-                        Text("\(text.citations.count) citation\(text.citations.count == 1 ? "" : "s")")
-                            .font(.caption2).foregroundStyle(.secondary)
+                        Text(missing).font(.caption).foregroundStyle(.orange)
                     }
-                    Spacer(minLength: 8)
-                    Image(systemName: "pencil").foregroundStyle(.tint)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
+            } else {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(title).font(.caption.bold()).foregroundStyle(.secondary)
+                    Text(missing).font(.caption).foregroundStyle(.orange)
+                }
             }
-            .buttonStyle(.plain)
         }
     }
 
@@ -392,6 +376,14 @@ struct ObjectContentSections: View {
             }
         } else if state?.identification?.status == "failed" {
             Text("Couldn't read the photo; the name is used.").font(.caption2).foregroundStyle(.secondary)
+        }
+    }
+
+    private var addTopicLink: some View {
+        NavigationLink {
+            NewObjectTopicView { label in setObjectTopics(objectTopicLabels + [label]) }
+        } label: {
+            Label("Add a topic for this object", systemImage: "plus")
         }
     }
 
@@ -420,17 +412,17 @@ struct ObjectContentSections: View {
         run(nil) { try await api.decideSource(venue: venueID, object: objectID, candidate: candidate.id, accept: accept) }
     }
 
-    private func save(_ target: EditTarget, _ text: String) {
+    private func save(_ key: String, _ text: String) {
         var changes: [String: Any] = [:]
-        if target.id.hasPrefix("fact-"), let index = Int(target.id.dropFirst(5)),
+        if key.hasPrefix("fact-"), let index = Int(key.dropFirst(5)),
            let facts = state?.content?.sections.facts {
             var texts = facts.map(\.text)
             texts[index] = text
             changes["facts"] = texts
-        } else if target.id.hasPrefix("topic:") {
-            changes["topics"] = [String(target.id.dropFirst(6)): text]
+        } else if key.hasPrefix("topic:") {
+            changes["topics"] = [String(key.dropFirst(6)): text]
         } else {
-            changes[target.id] = text
+            changes[key] = text
         }
         run("Saving…") { try await api.editContent(venue: venueID, object: objectID, changes: changes) }
     }
@@ -505,22 +497,59 @@ struct EditSectionView: View {
         _text = State(initialValue: target.text)
     }
 
+    private var trimmed: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+
     var body: some View {
-        NavigationStack {
-            TextEditor(text: $text)
-                .focused($focused)
-                .padding(.horizontal)
-                .onAppear { focused = true }
+        TextEditor(text: $text)
+            .focused($focused)
+            .padding(.horizontal)
             .navigationTitle(target.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") { save(text.trimmingCharacters(in: .whitespacesAndNewlines)); dismiss() }
-                        .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Save") { save(trimmed); dismiss() }
+                        .bold()
+                        .disabled(trimmed.isEmpty || trimmed == target.text)
                 }
             }
+            .onAppear { focused = true }
+    }
+}
+
+/// A topic for this object only, such as "How it works".
+struct NewObjectTopicView: View {
+    let add: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var label = ""
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        Form {
+            Section {
+                TextField("e.g. How it works", text: $label)
+                    .focused($focused)
+                    .submitLabel(.done)
+                    .onSubmit(addAndClose)
+            } footer: {
+                Text("It's added to this object's spoken menu. Then tap Rewrite with AI to write it, or open it and write it yourself.")
+            }
         }
+        .navigationTitle("New topic")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("Add", action: addAndClose).bold()
+                    .disabled(label.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+        }
+        .onAppear { focused = true }
+    }
+
+    private func addAndClose() {
+        let value = label.trimmingCharacters(in: .whitespaces)
+        guard !value.isEmpty else { return }
+        add(value)
+        dismiss()
     }
 }
 
