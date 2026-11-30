@@ -131,7 +131,6 @@ struct EditObjectView: View {
     let saved: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var name: String
-    @State private var kind: ObjectKind
     @State private var type: String
     @State private var creator: String
     @State private var year: String
@@ -144,9 +143,7 @@ struct EditObjectView: View {
         self.venueID = venueID
         self.detail = detail
         self.saved = saved
-        let kind = ObjectKind.allCases.first { $0.types.contains { $0.value == detail.type.lowercased() } } ?? .object3D
         _name = State(initialValue: detail.name)
-        _kind = State(initialValue: kind)
         _type = State(initialValue: detail.type.lowercased())
         _creator = State(initialValue: detail.creator ?? "")
         _year = State(initialValue: detail.year ?? "")
@@ -158,17 +155,18 @@ struct EditObjectView: View {
             Form {
                 TextField("Name", text: $name)
                 Section {
-                    Picker("Kind", selection: $kind) { ForEach(ObjectKind.allCases) { Text($0.title).tag($0) } }
-                        .pickerStyle(.segmented)
-                        .onChange(of: kind) { _, new in
-                            if !new.types.contains(where: { $0.value == type }) { type = new.types[0].value }
+                    Picker("Type", selection: $type) {
+                        ForEach(ObjectKind.allCases) { kind in
+                            Section(kind.title) {
+                                ForEach(kind.types, id: \.value) { Text($0.label).tag($0.value) }
+                            }
                         }
-                    Picker("Shown to visitors as", selection: $type) {
-                        ForEach(kind.types, id: \.value) { Text($0.label).tag($0.value) }
-                        if !kind.types.contains(where: { $0.value == type }) { Text(type.capitalized).tag(type) }
+                        if !ObjectKind.allCases.contains(where: { $0.types.contains { $0.value == type } }) {
+                            Text(type.capitalized).tag(type)
+                        }
                     }
                 } footer: {
-                    Text("Changing the kind changes how it is matched; existing photos keep working.")
+                    Text("Shown to visitors and used for the AI search. Changing between flat, 3D and room changes how it is matched; existing photos keep working.")
                 }
                 Section("Visitor details") {
                     TextField("Creator", text: $creator)

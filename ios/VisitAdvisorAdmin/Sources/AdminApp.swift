@@ -391,7 +391,6 @@ struct NewObjectView: View {
     let venue: AdminVenue
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
-    @State private var kind: ObjectKind = .object3D
     @State private var type = "sculpture"
     @State private var year = ""
     @State private var description = ""
@@ -405,16 +404,15 @@ struct NewObjectView: View {
             Form {
                 TextField("Name", text: $name)
                 Section {
-                    Picker("Kind", selection: $kind) {
-                        ForEach(ObjectKind.allCases) { Text($0.title).tag($0) }
-                    }
-                    .pickerStyle(.segmented)
-                    .onChange(of: kind) { _, new in type = new.types[0].value }
-                    Picker("Shown to visitors as", selection: $type) {
-                        ForEach(kind.types, id: \.value) { Text($0.label).tag($0.value) }
+                    Picker("Type", selection: $type) {
+                        ForEach(ObjectKind.allCases) { kind in
+                            Section(kind.title) {
+                                ForEach(kind.types, id: \.value) { Text($0.label).tag($0.value) }
+                            }
+                        }
                     }
                 } footer: {
-                    Text(kind.help)
+                    Text(ObjectKind.of(type).help)
                 }
                 Section("Optional") {
                     TextField("Year or period", text: $year)
@@ -678,6 +676,11 @@ enum ObjectKind: String, CaseIterable, Identifiable {
         case .object3D: [("sculpture", "Sculpture / statue"), ("artifact", "Artifact / exhibit"), ("other", "Other object")]
         case .scene: [("room", "Room / interior"), ("building", "Building / architecture")]
         }
+    }
+
+    /// The kind a type belongs to.
+    static func of(_ type: String) -> ObjectKind {
+        allCases.first { kind in kind.types.contains { $0.value == type } } ?? .object3D
     }
 
     var help: String {
