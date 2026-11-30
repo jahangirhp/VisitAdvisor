@@ -36,6 +36,9 @@ async def read_experience(
     if not obj.get("prepared_content"):
         raise CameraFailure("CONTENT_NOT_PREPARED", 404)
     prepared = PreparedContent.model_validate(obj["prepared_content"])
+    if prepared.review_status != "approved":
+        # Visitors only hear text a staff member approved.
+        raise CameraFailure("CONTENT_NOT_APPROVED", 404)
     ids = set(prepared.source_ids)
     # Admin content sources (web research) are linked separately so they never
     # change the object's recognition evidence.
@@ -57,6 +60,7 @@ async def read_experience(
         raise CameraFailure("CONTENT_OUTDATED", 409)
     sections = [
         prepared.content.summary,
+        *prepared.content.topics,
         prepared.content.introduction,
         *prepared.content.facts,
         prepared.content.story,

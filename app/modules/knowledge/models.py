@@ -18,11 +18,19 @@ class SupportedText(BaseModel):
     citations: list[Citation] = Field(min_length=1, max_length=10)
 
 
+class TopicText(SupportedText):
+    """Text for one of the venue's content topics (history, fun facts, …)."""
+
+    key: str = Field(pattern=r"^[a-z0-9_]{1,40}$")
+
+
 class VisitorContent(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    # Spoken first by the audio guide (~15 s); content written before
-    # visitor-content-v3 has none and the guide uses the introduction.
+    # The audio guide's short spoken intro (~5 s), said after "This is … by …";
+    # older content has none and the guide uses the introduction.
     summary: SupportedText | None = None
+    # One text per venue topic; older content uses story/history/facts instead.
+    topics: list[TopicText] = Field(default_factory=list, max_length=8)
     introduction: SupportedText | None
     facts: list[SupportedText] = Field(max_length=5)
     story: SupportedText | None

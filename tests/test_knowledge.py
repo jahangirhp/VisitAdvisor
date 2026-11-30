@@ -191,6 +191,7 @@ def response_data():
                         "text": json.dumps(
                             {
                                 "summary": None,
+                                "topics": [],
                                 "introduction": {
                                     "text": "This painting dates from 1899.",
                                     "evidence_ids": [0],
@@ -340,6 +341,7 @@ def test_numbered_evidence_preserves_exact_quotes():
     response = ReferencedContent.model_validate(
         {
             "summary": {"text": "A short spoken summary", "evidence_ids": [1]},
+            "topics": [{"key": "story", "text": "A story", "evidence_ids": [1]}],
             "introduction": {"text": "A visitor introduction", "evidence_ids": [1]},
             "facts": [],
             "story": None,

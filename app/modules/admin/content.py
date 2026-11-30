@@ -19,6 +19,7 @@ from app.core.exceptions import ApplicationError
 from app.modules.knowledge.models import PreparedContent
 from app.modules.knowledge.provider import ContentGenerator, GenerationFailure
 from app.modules.knowledge.research import RESEARCH_VERSION, WebResearcher
+from app.modules.knowledge.topics import venue_topics
 
 SECTIONS = ("summary", "introduction", "story", "history", "interesting_fact")
 
@@ -53,7 +54,9 @@ class ContentService:
                 "generated_at": model.generated_at.isoformat(),
                 "source_ids": model.source_ids,
             }
+        topics = await venue_topics(self.db, location_id)
         return {
+            "topics": [topic.model_dump() for topic in topics],
             "research": {
                 "status": research.get("status", "none"),
                 "researched_at": research.get("researched_at"),
@@ -185,7 +188,11 @@ class ContentService:
                 own.append(sid)  # imported museum records count as evidence too
         try:
             await KnowledgeService(self.db).prepare(
-                object_id, generator, force=True, source_ids=own + content_ids
+                object_id,
+                generator,
+                force=True,
+                source_ids=own + content_ids,
+                topics=await venue_topics(self.db, location_id),
             )
         except GenerationFailure as failure:
             messages = {
@@ -225,6 +232,21 @@ class ContentService:
                         "SECTION_MISSING", f"There is no {section} to edit.", 422
                     )
                 content[section] = {**content[section], "text": changes[section]}
+        if changes.get("topics"):
+            texts = dict(changes["topics"])
+            topics = []
+            for topic in content.get("topics", []):
+                if topic["key"] in texts:
+                    topic = {**topic, "text": texts.pop(topic["key"])}
+                topics.append(topic)
+            if texts:
+                raise ApplicationError(
+                    "SECTION_MISSING",
+                    "Only topics the content writer filled can be edited; "
+                    "rewrite to add others.",
+                    422,
+                )
+            content["topics"] = topics
         if "facts" in changes:
             facts = list(content.get("facts", []))
             if len(changes["facts"]) != len(facts):

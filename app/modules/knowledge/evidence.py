@@ -6,7 +6,12 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
 from app.core.domain import NonBlank
-from app.modules.knowledge.models import Citation, SupportedText, VisitorContent
+from app.modules.knowledge.models import (
+    Citation,
+    SupportedText,
+    TopicText,
+    VisitorContent,
+)
 
 
 class ReferencedText(BaseModel):
@@ -15,9 +20,14 @@ class ReferencedText(BaseModel):
     evidence_ids: list[StrictInt] = Field(min_length=1, max_length=10)
 
 
+class ReferencedTopic(ReferencedText):
+    key: str
+
+
 class ReferencedContent(BaseModel):
     model_config = ConfigDict(extra="forbid")
     summary: ReferencedText | None
+    topics: list[ReferencedTopic] = Field(max_length=8)
     introduction: ReferencedText | None
     facts: list[ReferencedText] = Field(max_length=5)
     story: ReferencedText | None
@@ -79,6 +89,11 @@ def resolve_content(
 
     return VisitorContent(
         summary=resolve(content.summary),
+        topics=[
+            TopicText(key=topic.key, **text.model_dump())
+            for topic in content.topics
+            if (text := resolve(topic)) is not None
+        ],
         introduction=resolve(content.introduction),
         facts=[item for fact in content.facts if (item := resolve(fact)) is not None],
         story=resolve(content.story),

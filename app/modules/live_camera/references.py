@@ -14,6 +14,7 @@ from starlette.concurrency import run_in_threadpool
 
 from app.core.config import Settings
 from app.modules.admin.reference_focus import FOCUS_VERSION
+from app.modules.knowledge.topics import guide_content, venue_topics
 from app.modules.live_camera.export import catalog_object
 from app.modules.live_camera.geometry import requires_geometry, validate_local
 from app.modules.live_camera.inference import (
@@ -87,6 +88,7 @@ class AtlasCameraReferences:
         self.retry_after = 0.0
         self.recognizer: CameraRecognizer | None = None
         self.disabled_images: list[str] = []
+        self.guide: dict[str, dict[str, Any]] = {}
         self.session: Any = None
 
     async def snapshot(self) -> tuple[str, dict[str, Any], list[dict[str, Any]]]:
@@ -132,11 +134,21 @@ class AtlasCameraReferences:
                         "external_id",
                         "source_ids",
                         "recognition_disabled",
+                        "prepared_content",
                     )
                 },
             )
             .to_list(length=MAX_CAMERA_OBJECTS + 1)
         )
+        # Approved visitor text per object for the offline audio guide. Kept
+        # out of the reference signature (calibration binding) but part of the
+        # package version, so approving or editing text refreshes phones.
+        topics = await venue_topics(self.db, str(self.location_id))
+        self.guide = {}
+        for item in objects:
+            guide = guide_content(item.pop("prepared_content", None), topics)
+            if guide:
+                self.guide[str(item["_id"])] = guide
         if self.discover_objects:
             # Admin "disable": the object stays, the camera ignores it.
             objects = [obj for obj in objects if not obj.get("recognition_disabled")]
@@ -258,6 +270,7 @@ class AtlasCameraReferences:
                     if self.disabled_images
                     else {}
                 ),
+                **({"guide": self.guide} if self.guide else {}),
             }
         )
         return version, {"id": self.location_id, "name": location["name"]}, rows
@@ -352,6 +365,8 @@ class AtlasCameraReferences:
                     validate_local(local)
                     view["local"] = local
                 view["image_hash"] = original.get("image_hash")
+            if obj["id"] in self.guide:
+                obj["guide"] = self.guide[obj["id"]]
             if self.adaptive:
                 obj["recognition_profile"] = profile(obj.get("type", "other"))
                 obj["reference_view_coverage"] = view_coverage(obj)

@@ -14,6 +14,7 @@ from app.modules.knowledge.provider import (
     ContentGenerator,
     GenerationFailure,
 )
+from app.modules.knowledge.topics import ContentTopic
 
 
 def strings(value: Any) -> list[str]:
@@ -31,6 +32,7 @@ def validate_content(
 ) -> None:
     sections = [
         content.summary,
+        *content.topics,
         content.introduction,
         *content.facts,
         content.story,
@@ -49,7 +51,8 @@ def validate_content(
             ):
                 raise GenerationFailure("INVALID_EVIDENCE_CITATION")
     for section, maximum in [
-        (content.summary, 60),
+        (content.summary, 30),
+        *((topic, 250) for topic in content.topics),
         (content.story, 180),
         (content.history, 350),
     ]:
@@ -68,6 +71,7 @@ class KnowledgeService:
         generator: ContentGenerator,
         force: bool = False,
         source_ids: list[str] | None = None,
+        topics: list[ContentTopic] | None = None,
     ) -> Literal["generated", "skipped"]:
         """`source_ids`: explicit evidence (admin content sources plus the
         object's own records); by default the object's linked sources."""
@@ -108,7 +112,14 @@ class KnowledgeService:
             and old.get("requested_model", old["model"]) == generator.model
         ):
             return "skipped"
-        result = await generator.generate(serialized)
+        if topics is None:
+            result = await generator.generate(serialized)
+        else:
+            result = await generator.generate(serialized, topics)
+            # Only the venue's topics, once each, in the venue's order.
+            topic_keys = [topic.key for topic in topics]
+            by_key = {t.key: t for t in result.content.topics if t.key in topic_keys}
+            result.content.topics = [by_key[k] for k in topic_keys if k in by_key]
         validate_content(result.content, evidence)
         # Recheck evidence before writing: a concurrent import must not silently
         # make this generation claim to use a newer source snapshot.

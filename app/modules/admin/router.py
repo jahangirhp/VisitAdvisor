@@ -27,6 +27,12 @@ from app.modules.admin.server_capture import (
     failure,
 )
 from app.modules.admin.service import PhotoService
+from app.modules.knowledge.topics import (
+    MAX_TOPICS,
+    ContentTopic,
+    topic_key,
+    venue_topics,
+)
 from app.modules.locations.models import Location, LocationCreate, LocationData
 from app.modules.locations.repository import LocationRepository
 from app.modules.locations.service import LocationService
@@ -199,6 +205,52 @@ async def delete_venue(
     )
     await refresh_camera(request, location_id, "")
     return Response(status_code=204)
+
+
+class VenueTopicInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    key: str | None = Field(default=None, pattern=r"^[a-z0-9_]{1,40}$")
+    label: NonBlank = Field(max_length=60)
+    guidance: str = Field(default="", max_length=500)
+
+
+class VenueTopics(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    topics: list[VenueTopicInput] = Field(min_length=1, max_length=MAX_TOPICS)
+
+
+@router.get("/venues/{location_id}/topics")
+async def get_venue_topics(location_id: str, database: Database) -> dict[str, Any]:
+    """The content topics visitors can choose from (venue default if unset)."""
+    location_id = validate_id(location_id)
+    if not await database["locations"].find_one({"_id": ObjectId(location_id)}):
+        raise ApplicationError("VENUE_NOT_FOUND", "Venue not found.", 404)
+    topics = await venue_topics(database, location_id)
+    return {"topics": [topic.model_dump() for topic in topics]}
+
+
+@router.put("/venues/{location_id}/topics")
+async def set_venue_topics(
+    location_id: str, data: VenueTopics, database: Database
+) -> dict[str, Any]:
+    """Order matters: the spoken menu lists topics in this order. Keys stay
+    stable when a topic is renamed, so written texts keep their topic."""
+    location_id = validate_id(location_id)
+    topics: list[ContentTopic] = []
+    for item in data.topics:
+        key = item.key or topic_key(item.label)
+        if any(t.key == key for t in topics):
+            raise ApplicationError(
+                "DUPLICATE_TOPIC", f"Two topics are called {item.label}.", 422
+            )
+        topics.append(ContentTopic(key=key, label=item.label, guidance=item.guidance))
+    result = await database["locations"].update_one(
+        {"_id": ObjectId(location_id)},
+        {"$set": {"content_topics": [t.model_dump() for t in topics]}},
+    )
+    if result.matched_count == 0:
+        raise ApplicationError("VENUE_NOT_FOUND", "Venue not found.", 404)
+    return {"topics": [topic.model_dump() for topic in topics]}
 
 
 @router.get("/venue-deletions")
@@ -603,6 +655,7 @@ class SourceDecision(BaseModel):
 class ContentEdit(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     summary: NonBlank | None = Field(default=None, max_length=600)
+    topics: dict[str, NonBlank] | None = Field(default=None, max_length=8)
     introduction: NonBlank | None = Field(default=None, max_length=2000)
     story: NonBlank | None = Field(default=None, max_length=4000)
     history: NonBlank | None = Field(default=None, max_length=6000)

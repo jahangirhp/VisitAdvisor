@@ -331,3 +331,23 @@ def test_admin_can_prepare_a_venue_package(tmp_path):
         response = client.post(path, headers={"Authorization": "Bearer t"})
         assert response.status_code == 409
         assert response.json()["error"] == "OFFLINE_PACKAGES_DISABLED"
+
+
+def test_package_carries_approved_guide_text(tmp_path):
+    source = catalog()
+    exhibit = source["objects"][0]
+    exhibit["guide"] = {
+        "intro": "A tin clockwork train.",
+        "topics": [
+            {"key": "history", "label": "History", "text": "Made in 1925."},
+            {"key": "story", "label": "Story", "text": "A train for Christmas."},
+        ],
+    }
+    build_package(source, tmp_path / "pkg")
+    db = sqlite3.connect(tmp_path / "pkg" / "catalog.sqlite")
+    assert db.execute("SELECT exhibit_id, intro FROM exhibit_guide").fetchall() == [
+        (exhibit["id"], "A tin clockwork train.")
+    ]
+    assert db.execute(
+        "SELECT position, key, label FROM exhibit_topics ORDER BY position"
+    ).fetchall() == [(0, "history", "History"), (1, "story", "Story")]

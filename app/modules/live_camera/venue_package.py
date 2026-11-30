@@ -177,6 +177,18 @@ def _write_sqlite(
                 FOREIGN KEY (exhibit_id, view_index)
                     REFERENCES views(exhibit_id, view_index)
             );
+            CREATE TABLE exhibit_guide (
+                exhibit_id TEXT PRIMARY KEY REFERENCES exhibits(id),
+                intro TEXT
+            );
+            CREATE TABLE exhibit_topics (
+                exhibit_id TEXT NOT NULL REFERENCES exhibits(id),
+                position INTEGER NOT NULL,
+                key TEXT NOT NULL,
+                label TEXT NOT NULL,
+                text TEXT NOT NULL,
+                PRIMARY KEY (exhibit_id, position)
+            );
             CREATE TABLE local_features (
                 exhibit_id TEXT NOT NULL,
                 view_index INTEGER NOT NULL,
@@ -222,6 +234,20 @@ def _write_sqlite(
                     for i, s in enumerate(obj["sources"])
                 ],
             )
+            guide = obj.get("guide")
+            if guide:
+                # Approved audio-guide text: short intro and topic menu.
+                connection.execute(
+                    "INSERT INTO exhibit_guide VALUES (?, ?)",
+                    (obj["id"], guide.get("intro")),
+                )
+                connection.executemany(
+                    "INSERT INTO exhibit_topics VALUES (?, ?, ?, ?, ?)",
+                    [
+                        (obj["id"], i, t["key"], t["label"], t["text"])
+                        for i, t in enumerate(guide["topics"])
+                    ],
+                )
             connection.executemany(
                 "INSERT INTO views VALUES (?, ?, ?, ?, ?, ?)",
                 [

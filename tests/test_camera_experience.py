@@ -43,7 +43,7 @@ def prepare_object(db):
         "generated_at": datetime.now(UTC),
         "input_tokens": 0,
         "output_tokens": 0,
-        "review_status": "unreviewed",
+        "review_status": "approved",
     }
     return obj
 
@@ -72,7 +72,7 @@ def test_content_is_prepared_scoped_and_excludes_private_metadata(content_camera
     data = response.json()
     assert data["object_id"] == str(obj["_id"])
     assert data["content"]["introduction"]["text"] == "Prepared introduction"
-    assert data["review_status"] == "unreviewed"
+    assert data["review_status"] == "approved"
     assert response.headers["cache-control"] == "no-store"
     assert set(data) == {
         "object_id",
@@ -188,3 +188,11 @@ def test_content_route_and_assets_work_under_live_mount(content_camera):
         response = mounted.get("/live" + url)
         assert response.status_code == 200
         assert response.json()["object_id"] == str(obj["_id"])
+
+
+def test_unapproved_content_is_not_served_to_visitors(content_camera):
+    client, url, obj, _, _ = content_camera
+    obj["prepared_content"]["review_status"] = "unreviewed"
+    response = client.get(url)
+    assert response.status_code == 404
+    assert "Prepared introduction" not in response.text

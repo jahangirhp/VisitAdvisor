@@ -59,6 +59,19 @@ def openai_handler(calls):
                 "text": "A clockwork Santa train from Nuremberg.",
                 "evidence_ids": [first],
             },
+            "topics": [
+                {
+                    "key": "story",
+                    "text": "A train for Christmas.",
+                    "evidence_ids": [first],
+                },
+                {"key": "unknown", "text": "Dropped.", "evidence_ids": [first]},
+                {
+                    "key": "history",
+                    "text": "Made in Nuremberg.",
+                    "evidence_ids": [first],
+                },
+            ],
             "facts": [{"text": "It was made around 1925.", "evidence_ids": [first]}],
             "story": None,
             "history": None,
@@ -162,6 +175,10 @@ def test_find_accept_write_edit_approve(content):
         "A clockwork"
     )
     assert state["content"]["sections"]["summary"]["text"].startswith("The Santa")
+    # Venue topics only, in the venue's order (default: history, fun facts, story).
+    sections = state["content"]["sections"]
+    assert [t["key"] for t in sections["topics"]] == ["history", "story"]
+    assert [t["key"] for t in state["topics"]] == ["history", "fun_facts", "story"]
     assert state["content"]["review_status"] == "unreviewed"
     citation = state["content"]["sections"]["introduction"]["citations"][0]
     assert citation["source_id"] == source_id and "Nuremberg" in citation["quote"]
@@ -175,6 +192,20 @@ def test_find_accept_write_edit_approve(content):
             "facts": ["Made c. 1925."],
         },
     ).json()
+    edited = client.patch(
+        CONTENT,
+        headers=HEADERS,
+        json={"topics": {"story": "A tin Christmas train."}},
+    ).json()
+    story = edited["content"]["sections"]["topics"][1]
+    assert story["key"] == "story" and story["text"] == "A tin Christmas train."
+    assert story["citations"]  # citations stay attached
+    assert (
+        client.patch(
+            CONTENT, headers=HEADERS, json={"topics": {"fun_facts": "x"}}
+        ).status_code
+        == 422
+    )
     summary = edited["content"]["sections"]["summary"]["text"]
     assert summary == "The Santa Train, a tin toy."
     assert edited["content"]["edited"] is True
