@@ -202,6 +202,9 @@ struct ObjectContentSections: View {
             Text("AI finds web pages about this object by its name and writes the visitor text from them. Check it, then tap Approve.")
         }
         .task(id: state?.aiRunning == true) { await followAI() }
+        .sheet(item: $editing) { target in
+            EditSectionView(target: target) { newText in save(target, newText) }
+        }
         .alert("Topic for this object", isPresented: $addingTopic) {
             TextField("e.g. How it works", text: $newTopic)
             Button("Add") {
@@ -318,14 +321,15 @@ struct ObjectContentSections: View {
             } footer: {
                 Text("After the intro the guide offers the topics this object has: “One, History. Two, Fun facts… Which one?” Venue topics are set in the venue's ⋯ menu; the AI may add up to two for this object only.")
             }
-            Section("On screen only") {
+            Section {
                 section("Introduction", key: "introduction", content.sections.introduction)
                 ForEach(Array(content.sections.facts.enumerated()), id: \.offset) { index, fact in
                     section("Fact \(index + 1)", key: "fact-\(index)", fact)
                 }
-            }
-            .sheet(item: $editing) { target in
-                EditSectionView(target: target) { newText in save(target, newText) }
+            } header: {
+                Text("3 · Shown in the app, not spoken")
+            } footer: {
+                Text("Visitors read these on the object's page in the app: a longer introduction and a few quick facts. The audio guide doesn't read them.")
             }
         }
     }
@@ -354,12 +358,18 @@ struct ObjectContentSections: View {
             Button {
                 editing = EditTarget(id: key, title: title, text: text.text)
             } label: {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(title).font(.caption.bold()).foregroundStyle(.secondary)
-                    Text(text.text).foregroundStyle(.primary).lineLimit(2)
-                    Text("\(text.citations.count) citation\(text.citations.count == 1 ? "" : "s")")
-                        .font(.caption2).foregroundStyle(.secondary)
+                HStack(alignment: .top) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(title).font(.caption.bold()).foregroundStyle(.secondary)
+                        Text(text.text).foregroundStyle(.primary).lineLimit(2)
+                        Text("\(text.citations.count) citation\(text.citations.count == 1 ? "" : "s")")
+                            .font(.caption2).foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 8)
+                    Image(systemName: "pencil").foregroundStyle(.tint)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
         }
@@ -484,13 +494,21 @@ struct EditSectionView: View {
     let target: ObjectContentSections.EditTarget
     let save: (String) -> Void
     @Environment(\.dismiss) private var dismiss
-    @State private var text = ""
+    @State private var text: String
+    @FocusState private var focused: Bool
+
+    init(target: ObjectContentSections.EditTarget, save: @escaping (String) -> Void) {
+        self.target = target
+        self.save = save
+        _text = State(initialValue: target.text)
+    }
 
     var body: some View {
         NavigationStack {
-            Form {
-                TextField(target.title, text: $text, axis: .vertical).lineLimit(4...20)
-            }
+            TextEditor(text: $text)
+                .focused($focused)
+                .padding(.horizontal)
+                .onAppear { focused = true }
             .navigationTitle(target.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -500,7 +518,6 @@ struct EditSectionView: View {
                         .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
-            .onAppear { text = target.text }
         }
     }
 }
