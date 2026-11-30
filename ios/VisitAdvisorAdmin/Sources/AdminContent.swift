@@ -232,6 +232,34 @@ struct ObjectContentSections: View {
             }
         }
 
+        if state?.content == nil, let topics = state?.topics, !topics.isEmpty {
+            Section {
+                ForEach(Array(topics.enumerated()), id: \.element.id) { index, topic in
+                    HStack {
+                        Text("\(index + 1) · \(topic.label)")
+                        Spacer()
+                        if topic.objectOnly == true {
+                            Button(role: .destructive) { removeObjectTopic(topic.label) } label: {
+                                Image(systemName: "minus.circle")
+                            }
+                            .buttonStyle(.borderless)
+                        }
+                    }
+                    .foregroundStyle(.secondary)
+                }
+                if objectTopicLabels.count < 2 {
+                    Button { newTopic = ""; addingTopic = true } label: {
+                        Label("Add a topic for this object", systemImage: "plus")
+                    }
+                    .font(.caption)
+                }
+            } header: {
+                Text("Topics to write")
+            } footer: {
+                Text("Tap Write with AI above: it writes a short intro and one text per topic. You then check them and tap Approve.")
+            }
+        }
+
         if let content = state?.content {
             Section {
                 HStack {
