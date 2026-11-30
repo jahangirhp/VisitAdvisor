@@ -1,5 +1,8 @@
 import Foundation
 import SQLite3
+#if canImport(FoundationModels)
+import FoundationModels
+#endif
 import VisitAdvisorKit
 
 struct ExhibitContent: Identifiable, Sendable {
@@ -70,4 +73,189 @@ enum CatalogContent {
         while sqlite3_step(statement) == SQLITE_ROW { rows.append(row(statement)) }
         return rows
     }
+}
+
+// MARK: - Interactive questions (offline)
+
+/// Everything the guide may answer from: the approved texts of every object
+/// in the installed venue download. Questions are answered by Apple's
+/// on-device model (iOS 26, Apple Intelligence) when available, otherwise by
+/// reading the best-matching approved sentence. Nothing leaves the phone.
+final class VenueKnowledge: @unchecked Sendable {  // immutable after init
+    struct Entry: Sendable {
+        let exhibit: ExhibitContent
+        /// Name, creator, year, type, intro, topics and description.
+        let text: String
+        let words: Set<String>
+    }
+
+    let venueName: String
+    let entries: [Entry]
+
+    init(package: VenuePackage) {
+        venueName = package.manifest.venueName
+        entries = package.index.exhibits.keys.sorted().compactMap { id in
+            guard let exhibit = CatalogContent.exhibit(id, in: package) else { return nil }
+            let text = Self.fullText(exhibit)
+            return Entry(exhibit: exhibit, text: text, words: Self.keywords(text))
+        }
+    }
+
+    static func fullText(_ exhibit: ExhibitContent) -> String {
+        var parts = ["Name: \(exhibit.name)."]
+        if let creator = exhibit.creator { parts.append("Made by: \(creator).") }
+        if let year = exhibit.year { parts.append("Date: \(year).") }
+        parts.append("Type: \(exhibit.type).")
+        if let intro = exhibit.intro { parts.append(intro) }
+        for topic in exhibit.topics { parts.append("\(topic.label): \(topic.text)") }
+        if exhibit.topics.isEmpty, let description = exhibit.description { parts.append(description) }
+        return parts.joined(separator: "\n")
+    }
+
+    private static let stopWords: Set<String> = [
+        "the", "a", "an", "is", "are", "was", "were", "be", "of", "to", "in", "on", "at", "for", "and", "or",
+        "it", "this", "that", "these", "those", "what", "who", "whom", "which", "when", "where", "why", "how",
+        "did", "does", "do", "can", "could", "would", "you", "me", "tell", "about", "there", "here", "with",
+        "from", "by", "its", "has", "have", "had", "i", "we", "they", "he", "she", "his", "her", "their",
+        "any", "some", "much", "many", "please", "guide", "hey", "know",
+    ]
+
+    static func keywords(_ text: String) -> Set<String> {
+        Set(text.lowercased().split { !$0.isLetter && !$0.isNumber }
+            .map(String.init)
+            .filter { $0.count > 2 && !stopWords.contains($0) }
+            .map { $0.hasSuffix("s") && $0.count > 4 ? String($0.dropLast()) : $0 })
+    }
+
+    /// Objects best matching a query (venue-wide questions).
+    func search(_ query: String, limit: Int = 4) -> [Entry] {
+        let wanted = Self.keywords(query)
+        guard !wanted.isEmpty else { return [] }
+        return entries
+            .map { ($0, $0.words.intersection(wanted).count) }
+            .filter { $0.1 > 0 }
+            .sorted { $0.1 > $1.1 }
+            .prefix(limit).map(\.0)
+    }
+
+    /// Without the on-device model: the approved sentence(s) that best match
+    /// the question, or nil when nothing matches.
+    func bestSentences(for question: String, in exhibit: ExhibitContent?) -> String? {
+        let wanted = Self.keywords(question)
+        guard !wanted.isEmpty else { return nil }
+        let texts = exhibit.map { [Self.fullText($0)] } ?? search(question).map(\.text)
+        let sentences = texts.flatMap { NaturalVoice.sentences($0.replacingOccurrences(of: "\n", with: " ")) }
+        let scored = sentences.map { ($0, Self.keywords($0).intersection(wanted).count) }
+            .filter { $0.1 > 0 }
+            .sorted { $0.1 > $1.1 }
+        guard let best = scored.first else { return nil }
+        return scored.prefix(2).filter { $0.1 == best.1 }.map(\.0).joined(separator: " ")
+    }
+}
+
+#if canImport(FoundationModels)
+@available(iOS 26.0, *)
+@Generable
+struct GuideAnswer {
+    @Guide(description: "The spoken answer: at most three short sentences, plain words, no lists or symbols.")
+    var answer: String
+    @Guide(description: "true only if the supplied museum texts contain the answer.")
+    var supported: Bool
+}
+
+/// Lets the model look up other objects of the venue ("what else is by …").
+@available(iOS 26.0, *)
+struct SearchCollectionTool: Tool {
+    let knowledge: VenueKnowledge
+    let name = "searchCollection"
+    let description = "Searches this venue's collection. Use it for questions about other objects, artists, periods or what else can be seen here."
+
+    @Generable
+    struct Arguments {
+        @Guide(description: "A few keywords, e.g. an artist, material, period or kind of object.")
+        var query: String
+    }
+
+    func call(arguments: Arguments) async throws -> String {
+        let hits = knowledge.search(arguments.query)
+        guard !hits.isEmpty else { return "No objects in this venue match." }
+        return hits.map { String($0.text.prefix(700)) }.joined(separator: "\n---\n")
+    }
+}
+#endif
+
+/// Answers a visitor's spoken question from approved offline texts only.
+enum QuestionAnswering {
+    /// Whether this iPhone can use Apple's on-device model (else: matching sentences).
+    static var onDeviceModelAvailable: Bool {
+        #if canImport(FoundationModels)
+        if #available(iOS 26.0, *) {
+            if case .available = SystemLanguageModel.default.availability { return true }
+        }
+        #endif
+        return false
+    }
+
+    /// Why the on-device model can't be used, for the settings screen.
+    static var onDeviceModelStatus: String {
+        #if canImport(FoundationModels)
+        if #available(iOS 26.0, *) {
+            switch SystemLanguageModel.default.availability {
+            case .available: return "Apple on-device AI is ready. Answers are written from the approved texts, offline."
+            case .unavailable(.appleIntelligenceNotEnabled):
+                return "Turn on Apple Intelligence in iPhone Settings for natural answers. Until then the guide reads the best-matching approved sentence."
+            case .unavailable(.modelNotReady):
+                return "Apple's on-device AI is still downloading. Until then the guide reads the best-matching approved sentence."
+            case .unavailable:
+                return "This iPhone has no Apple on-device AI (iPhone 15 Pro or newer needed). The guide reads the best-matching approved sentence."
+            }
+        }
+        #endif
+        return "Needs iOS 26 for natural answers. The guide reads the best-matching approved sentence."
+    }
+
+    static let unknown = "I don't have that information."
+
+    static func answer(_ question: String, about exhibit: ExhibitContent?, knowledge: VenueKnowledge) async -> String {
+        #if canImport(FoundationModels)
+        if #available(iOS 26.0, *), onDeviceModelAvailable {
+            if let answer = await modelAnswer(question, about: exhibit, knowledge: knowledge) { return answer }
+        }
+        #endif
+        if let sentences = knowledge.bestSentences(for: question, in: exhibit) {
+            return "Here is what I know. " + sentences
+        }
+        return unknown
+    }
+
+    #if canImport(FoundationModels)
+    @available(iOS 26.0, *)
+    private static func modelAnswer(_ question: String, about exhibit: ExhibitContent?,
+                                    knowledge: VenueKnowledge) async -> String? {
+        let instructions = """
+        You are the audio guide of \(knowledge.venueName). Answer the visitor's question using ONLY \
+        the museum texts given to you and the searchCollection tool. Never use outside knowledge, \
+        never guess. If the texts do not contain the answer, set supported to false. Answer in at \
+        most three short spoken sentences.
+        """
+        // The object in view: its approved texts (bounded to stay well inside
+        // the model's ~4,000-token window). Venue questions use the tool.
+        var context = "No object is in view right now."
+        if let exhibit {
+            context = "The object the visitor is looking at:\n" + String(VenueKnowledge.fullText(exhibit).prefix(7_000))
+        }
+        let session = LanguageModelSession(tools: [SearchCollectionTool(knowledge: knowledge)],
+                                           instructions: instructions)
+        do {
+            let response = try await session.respond(
+                to: "\(context)\n\nVisitor's question: \(question)",
+                generating: GuideAnswer.self)
+            let result = response.content
+            guard result.supported, !result.answer.isEmpty else { return unknown }
+            return result.answer
+        } catch {
+            return nil  // e.g. context too long or guardrail: fall back to sentences
+        }
+    }
+    #endif
 }

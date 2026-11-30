@@ -309,6 +309,12 @@ struct CameraScreen: View {
             // covers anything said before it is ready.
             Task { await NaturalVoice.shared.prepare() }
         }
+        if NarratorSettings.interactive {
+            let package = package
+            narrator.knowledge = await Task.detached { VenueKnowledge(package: package) }.value
+            voice.acceptsQuestions = { [weak narrator] in narrator?.acceptsQuestions ?? false }
+            voice.onQuestion = { [weak narrator] question in narrator?.answer(question) }
+        }
         voice.onCommand = { [weak narrator, weak model] command in
             guard let narrator, let model else { return }
             narrator.handle(command, alsoInView: model.alsoInView.compactMap { model.content(for: $0) })
@@ -703,8 +709,9 @@ struct NarratorBar: View {
             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
         case .telling:
             HStack {
-                Label(narrator.isPaused ? "Paused" : "Telling the story… say “stop”",
-                      systemImage: narrator.isPaused ? "pause.fill" : "speaker.wave.2.fill")
+                Label(narrator.thinking ? "Thinking about your question…"
+                      : narrator.isPaused ? "Paused" : "Telling the story… say “stop”",
+                      systemImage: narrator.thinking ? "sparkles" : narrator.isPaused ? "pause.fill" : "speaker.wave.2.fill")
                 Spacer()
                 Button { narrator.togglePlayPause() } label: {
                     Image(systemName: narrator.isPaused ? "play.fill" : "pause.fill")

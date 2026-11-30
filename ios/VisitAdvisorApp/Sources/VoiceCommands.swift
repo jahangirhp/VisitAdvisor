@@ -69,7 +69,11 @@ enum VoiceCommand: Equatable {
         return nil
     }
 
-    static let helpText = "When I offer topics, say a number or the topic name. You can also say: what is this, yes, no, stop, repeat, tell me more, what else is here, pause guide, or resume guide."
+    static var helpText: String {
+        (NarratorSettings.interactive ? "You can ask me questions about what you see. " : "")
+            + helpCommands
+    }
+    static let helpCommands = "When I offer topics, say a number or the topic name. You can also say: what is this, yes, no, stop, repeat, tell me more, what else is here, pause guide, or resume guide."
 }
 
 /// One audio setup for the whole visit, so speaking and listening never fight
@@ -187,6 +191,11 @@ final class VoiceCommandListener: ObservableObject {
     var onCommand: (@MainActor (VoiceCommand) -> Void)?
     /// Called with every utterance that was not a command (debug display).
     var onUnrecognised: (@MainActor (String) -> Void)?
+    /// Interactive mode: a spoken question (longer than a command). Asked
+    /// only while `acceptsQuestions` is true, i.e. the guide is not talking,
+    /// so its own voice is never taken for a question.
+    var onQuestion: (@MainActor (String) -> Void)?
+    var acceptsQuestions: (@MainActor () -> Bool)?
 
     private let engine = AVAudioEngine()
     private var recognizer: SFSpeechRecognizer?
@@ -279,6 +288,11 @@ final class VoiceCommandListener: ObservableObject {
         requestLock.withLock { currentRequest?.append(buffer) }
     }
 
+    private func fireQuestion(_ text: String) {
+        onQuestion?(text)
+        renew()
+    }
+
     private func fire(_ command: VoiceCommand) {
         onCommand?(command)
         renew()
@@ -328,9 +342,22 @@ final class VoiceCommandListener: ObservableObject {
             }
             return
         }
+        let words = text.split(separator: " ").count
+        if onQuestion != nil, acceptsQuestions?() == true, words >= 2, words <= 40, !error {
+            // A question: wait until the visitor stops talking for a moment.
+            if final {
+                fireQuestion(text)
+            } else {
+                settle = Task { [weak self] in
+                    try? await Task.sleep(for: .milliseconds(1300))
+                    guard !Task.isCancelled, let self, self.generation == current else { return }
+                    self.fireQuestion(text)
+                }
+            }
+            return
+        }
         // Long transcripts are not commands (often the guide's own voice):
         // start over so the next short utterance is judged on its own.
-        let words = text.split(separator: " ").count
         if words > VoiceCommand.maximumWords || final || error {
             if final, !text.isEmpty { onUnrecognised?(text) }
             renew()

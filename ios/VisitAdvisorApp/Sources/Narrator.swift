@@ -28,6 +28,7 @@ enum NarratorSettings {
     static let languageKey = "narrator.language"
     static let engineKey = "narrator.engine"          // "natural" | "system"
     static let naturalVoiceKey = "narrator.naturalVoice"
+    static let interactiveKey = "narrator.interactive"
 
     /// The on-device AI voice is used for English when chosen and downloaded.
     static var useNaturalVoice: Bool {
@@ -39,6 +40,8 @@ enum NarratorSettings {
     static var mode: NarratorMode { NarratorMode(rawValue: UserDefaults.standard.string(forKey: modeKey) ?? "") ?? .ask }
     static var chime: Bool { UserDefaults.standard.object(forKey: chimeKey) as? Bool ?? true }
     static var voiceAnswer: Bool { UserDefaults.standard.object(forKey: voiceAnswerKey) as? Bool ?? true }
+    /// Visitors may ask questions; answered offline from approved texts.
+    static var interactive: Bool { UserDefaults.standard.bool(forKey: interactiveKey) && voiceAnswer }
     static var rate: Float {
         (UserDefaults.standard.object(forKey: rateKey) as? Double).map(Float.init) ?? AVSpeechUtteranceDefaultSpeechRate
     }
@@ -88,6 +91,11 @@ final class Narrator: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     /// The current story/question is paused mid-sentence (lock screen,
     /// glasses tap or on-screen Pause) and continues where it stopped.
     @Published private(set) var isPaused = false
+    /// Interactive mode: the on-device AI is working on an answer.
+    @Published private(set) var thinking = false
+    @Published private(set) var lastQuestion: String?
+    /// The venue's approved texts for answering questions (interactive mode).
+    var knowledge: VenueKnowledge?
 
     private let synthesizer = AVSpeechSynthesizer()
     private var speechDone: CheckedContinuation<Void, Never>?
@@ -192,6 +200,46 @@ final class Narrator: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
         case .help:
             stop()
             say(VoiceCommand.helpText)
+        }
+    }
+
+    /// Interactive mode: whether a spoken question would be heard now (not
+    /// while the guide itself is talking).
+    var acceptsQuestions: Bool {
+        guard NarratorSettings.interactive, knowledge != nil, !guidePaused, !isPaused else { return false }
+        switch phase {
+        case .idle, .asking: return true
+        case .telling, .speaking: return false
+        }
+    }
+
+    /// Answers from the approved offline texts, then offers the menu again.
+    func answer(_ question: String) {
+        guard acceptsQuestions, let knowledge else { return }
+        let exhibit = current
+        stop()
+        run { narrator in
+            narrator.phase = exhibit.map { .telling($0.id) } ?? .speaking
+            narrator.thinking = true
+            let reply = await QuestionAnswering.answer(question, about: exhibit, knowledge: knowledge)
+            narrator.thinking = false
+            guard !Task.isCancelled else { return }
+            narrator.lastQuestion = question
+            await narrator.speak(reply)
+            guard !Task.isCancelled else { return }
+            if let exhibit {
+                let options = narrator.remaining(of: exhibit)
+                if options.isEmpty {
+                    narrator.phase = .asking(exhibit.id)  // still listening for another question
+                    try? await Task.sleep(for: .seconds(8))
+                    if !Task.isCancelled, narrator.phase == .asking(exhibit.id) { narrator.phase = .idle; narrator.release() }
+                } else {
+                    await narrator.ask(exhibit, options: options, again: true)
+                }
+            } else {
+                narrator.phase = .idle
+                narrator.release()
+            }
         }
     }
 
@@ -473,6 +521,7 @@ struct NarratorSettingsView: View {
     @AppStorage(NarratorSettings.modeKey) private var mode: NarratorMode = .ask
     @AppStorage(NarratorSettings.chimeKey) private var chime = true
     @AppStorage(NarratorSettings.voiceAnswerKey) private var voiceAnswer = true
+    @AppStorage(NarratorSettings.interactiveKey) private var interactive = false
     @AppStorage(NarratorSettings.languageKey) private var language = NarratorSettings.defaultLanguage
     @AppStorage(NarratorSettings.voiceKey) private var voiceID = ""
     @AppStorage(NarratorSettings.rateKey) private var rate: Double = Double(AVSpeechUtteranceDefaultSpeechRate)
@@ -509,6 +558,16 @@ struct NarratorSettingsView: View {
                      : mode == .automatic
                      ? "Plays a sound and tells the story straight away, without asking."
                      : "Objects are shown on screen only.")
+            }
+            Section {
+                Toggle("Interactive mode", isOn: $interactive)
+                    .disabled(!voiceAnswer)
+            } header: {
+                Text("Questions")
+            } footer: {
+                Text(!voiceAnswer ? "Needs voice commands."
+                     : "Visitors can ask questions about the object in view or the venue, such as “Who made this?” or “What else is by this artist?”. Answers come only from the approved texts in the venue download, offline. "
+                        + QuestionAnswering.onDeviceModelStatus)
             }
             if language.hasPrefix("en") {
                 Section {
