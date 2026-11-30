@@ -280,7 +280,7 @@ struct NaturalVoiceStatusView: View {
     var body: some View {
         switch natural.state {
         case .notDownloaded:
-            Button { Task { await natural.prepare() } } label: { Label("Download natural voice (one-time, a few hundred MB)", systemImage: "arrow.down.circle") }
+            Button { Task { await natural.prepare() } } label: { Label("Download natural voice", systemImage: "arrow.down.circle") }
         case .downloading(let fraction):
             VStack(alignment: .leading, spacing: 6) {
                 ProgressView(value: fraction) {
@@ -296,7 +296,7 @@ struct NaturalVoiceStatusView: View {
                             .font(.caption2).foregroundStyle(.secondary).monospacedDigit()
                     }
                 }
-                Text("Keep this app open on Wi-Fi until it finishes; the screen stays on.")
+                Text("Keep the app open until it finishes.")
                     .font(.caption2).foregroundStyle(.secondary)
                 Button("Cancel", role: .cancel) { natural.cancel() }.font(.caption)
             }

@@ -201,17 +201,17 @@ enum QuestionAnswering {
         #if canImport(FoundationModels)
         if #available(iOS 26.0, *) {
             switch SystemLanguageModel.default.availability {
-            case .available: return "Apple on-device AI is ready. Answers are written from the approved texts, offline."
+            case .available: return "On-device AI is ready."
             case .unavailable(.appleIntelligenceNotEnabled):
-                return "Turn on Apple Intelligence in iPhone Settings for natural answers. Until then the guide reads the best-matching approved sentence."
+                return "Turn on Apple Intelligence for better answers."
             case .unavailable(.modelNotReady):
-                return "Apple's on-device AI is still downloading. Until then the guide reads the best-matching approved sentence."
+                return "On-device AI is still downloading."
             case .unavailable:
-                return "This iPhone has no Apple on-device AI (iPhone 15 Pro or newer needed). The guide reads the best-matching approved sentence."
+                return "Simple answers on this iPhone."
             }
         }
         #endif
-        return "Needs iOS 26 for natural answers. The guide reads the best-matching approved sentence."
+        return "Simple answers on this iOS version."
     }
 
     static let unknown = "I don't have that information."

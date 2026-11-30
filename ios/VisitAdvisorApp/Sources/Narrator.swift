@@ -554,9 +554,9 @@ struct NarratorSettingsView: View {
                 Toggle("Voice commands", isOn: $voiceAnswer)
             } footer: {
                 Text(mode == .ask
-                     ? "Plays a sound, says the object's name and asks if you want its story. Answer “yes” or “no”. With Ray-Ban Meta glasses connected, sound and microphone are on the glasses. Speech is recognised on this iPhone. Say “help” during a visit to hear all commands."
+                     ? "Names the object and offers its topics. Answer by voice; say “help” for all commands."
                      : mode == .automatic
-                     ? "Plays a sound and tells the story straight away, without asking."
+                     ? "Tells everything about the object without asking."
                      : "Objects are shown on screen only.")
             }
             Section {
@@ -566,7 +566,7 @@ struct NarratorSettingsView: View {
                 Text("Questions")
             } footer: {
                 Text(!voiceAnswer ? "Needs voice commands."
-                     : "Visitors can ask questions about the object in view or the venue, such as “Who made this?” or “What else is by this artist?”. Answers come only from the approved texts in the venue download, offline. "
+                     : "Ask questions like “Who made this?”. Answers come from the venue's approved texts, offline. "
                         + QuestionAnswering.onDeviceModelStatus)
             }
             if language.hasPrefix("en") {
@@ -585,7 +585,7 @@ struct NarratorSettingsView: View {
                 } header: {
                     Text("Natural AI voice (English)")
                 } footer: {
-                    Text("Kokoro, an open AI voice that runs entirely on this iPhone, offline. One-time download of a few hundred MB; use Wi-Fi. Until it is ready, the iPhone voice is used.")
+                    Text("A more natural voice that works offline. One-time download on Wi-Fi.")
                 }
             }
             Section {
@@ -624,9 +624,9 @@ struct NarratorSettingsView: View {
                 Text("Voice")
             } footer: {
                 if !allVoices.isEmpty, !voices.contains(where: { $0.quality == .premium }) {
-                    Text("For a much more natural voice, download a Premium voice: iPhone Settings › Accessibility › Spoken Content › Voices › \(Locale.current.localizedString(forIdentifier: language) ?? language). It works offline.")
+                    Text("Tip: download a Premium voice in iPhone Settings › Accessibility › Spoken Content › Voices.")
                 } else {
-                    Text("“Best available” uses the most natural installed voice (Premium, then Enhanced).")
+                    Text("“Best available” picks the most natural installed voice.")
                 }
             }
         }
