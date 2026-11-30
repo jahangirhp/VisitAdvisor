@@ -70,40 +70,4 @@ struct VenueAPIClient: Sendable {
         guard http.statusCode == 200 else { throw APIError.http(http.statusCode, nil) }
         return location
     }
-
-    /// Prepared visitor text for narration: the content's spoken summary
-    /// (~15 s; the introduction for content written before summaries existed),
-    /// then story, history and interesting fact as the details.
-    /// Online only; nil when offline, not prepared, or the references changed.
-    func narration(objectID: String, venueID: String, referenceVersion: String) async -> Narration? {
-        struct Text: Decodable { let text: String }
-        struct Content: Decodable {
-            let summary: Text?; let introduction: Text?; let story: Text?; let history: Text?
-            let facts: [Text]?; let interestingFact: Text?
-            enum CodingKeys: String, CodingKey {
-                case summary, introduction, story, history, facts
-                case interestingFact = "interesting_fact"
-            }
-        }
-        struct Experience: Decodable { let content: Content }
-        var components = URLComponents(url: baseURL.appending(path: "live/objects/\(objectID)/experience"),
-                                       resolvingAgainstBaseURL: false)!
-        components.queryItems = [URLQueryItem(name: "location_id", value: venueID),
-                                 URLQueryItem(name: "reference_version", value: referenceVersion)]
-        var request = URLRequest(url: components.url!)
-        request.timeoutInterval = 4
-        guard let (data, response) = try? await session.data(for: request),
-              (response as? HTTPURLResponse)?.statusCode == 200,
-              let experience = try? JSONDecoder().decode(Experience.self, from: data)
-        else { return nil }
-        let content = experience.content
-        var details = [content.story?.text, content.history?.text].compactMap { $0 }
-        if let facts = content.facts, !facts.isEmpty, details.isEmpty {
-            details.append(facts.map(\.text).joined(separator: " "))
-        }
-        if let fact = content.interestingFact?.text { details.append("Did you know? " + fact) }
-        guard let summary = (content.summary ?? content.introduction)?.text ?? details.first else { return nil }
-        if content.summary == nil, content.introduction == nil { details.removeFirst() }
-        return Narration(summary: summary, details: details.isEmpty ? nil : details.joined(separator: " "))
-    }
 }

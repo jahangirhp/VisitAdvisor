@@ -8,6 +8,14 @@ struct AdminVenue: Codable, Identifiable, Hashable {
     let city: String?
 }
 
+/// One of a venue's content topics (History, Fun facts, …), in menu order.
+struct VenueTopic: Codable, Hashable, Identifiable {
+    var key: String?
+    var label: String
+    var guidance: String
+    var id: String { key ?? label }
+}
+
 /// Who deleted which venue and when (`GET /admin/venue-deletions`).
 struct VenueDeletionRecord: Codable, Identifiable, Hashable {
     let locationID: String
@@ -253,6 +261,27 @@ struct AdminAPI: Sendable {
     }
 
     func venueDeletions() async throws -> [VenueDeletionRecord] { try await get("venue-deletions") }
+
+    /// The venue's content topics (the server's defaults if none were set).
+    func venueTopics(venue: String) async throws -> [VenueTopic] {
+        struct Body: Decodable { let topics: [VenueTopic] }
+        do {
+            let body: Body = try await get("venues/\(venue)/topics")
+            return body.topics
+        } catch let failure as AdminError where failure.status == 405 || (failure.status == 404 && failure.code == "HTTP_ERROR") {
+            throw AdminError.server(code: "NOT_DEPLOYED", message: "The server does not have content topics yet. Deploy the latest server code first.", status: 404)
+        }
+    }
+
+    /// Order is the order of the visitor's spoken menu.
+    func setVenueTopics(venue: String, topics: [VenueTopic]) async throws -> [VenueTopic] {
+        struct Body: Codable { let topics: [VenueTopic] }
+        var request = URLRequest(url: adminURL("venues/\(venue)/topics"))
+        request.httpMethod = "PUT"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(Body(topics: topics))
+        return try JSONDecoder().decode(Body.self, from: try await send(request)).topics
+    }
 
     func objects(venue: String) async throws -> [AdminObjectRow] {
         let inventory: AdminInventory = try await get("venues/\(venue)/objects")

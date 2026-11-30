@@ -43,16 +43,35 @@ struct ContentState: Decodable {
         let citations: [Citation]
     }
 
+    struct TopicText: Decodable, Hashable {
+        let key: String
+        let text: String
+        let citations: [Citation]
+        var asText: Text { Text(text: text, citations: citations) }
+    }
+
     struct Sections: Decodable {
         let summary: Text?
+        let topics: [TopicText]
         let introduction: Text?
         let facts: [Text]
         let story: Text?
         let history: Text?
         let interestingFact: Text?
         enum CodingKeys: String, CodingKey {
-            case summary, introduction, facts, story, history
+            case summary, topics, introduction, facts, story, history
             case interestingFact = "interesting_fact"
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            summary = try c.decodeIfPresent(Text.self, forKey: .summary)
+            topics = try c.decodeIfPresent([TopicText].self, forKey: .topics) ?? []
+            introduction = try c.decodeIfPresent(Text.self, forKey: .introduction)
+            facts = try c.decodeIfPresent([Text].self, forKey: .facts) ?? []
+            story = try c.decodeIfPresent(Text.self, forKey: .story)
+            history = try c.decodeIfPresent(Text.self, forKey: .history)
+            interestingFact = try c.decodeIfPresent(Text.self, forKey: .interestingFact)
         }
     }
 
@@ -70,15 +89,27 @@ struct ContentState: Decodable {
     let research: Research
     let acceptedSourceIDs: [String]
     let content: Content?
+    /// The venue's content topics, in menu order.
+    let topics: [VenueTopic]
     enum CodingKeys: String, CodingKey {
-        case research, content
+        case research, content, topics
         case acceptedSourceIDs = "accepted_source_ids"
     }
 
-    /// The text a visitor hears: introduction, story (or history).
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        research = try container.decode(Research.self, forKey: .research)
+        acceptedSourceIDs = try container.decode([String].self, forKey: .acceptedSourceIDs)
+        content = try container.decodeIfPresent(Content.self, forKey: .content)
+        topics = try container.decodeIfPresent([VenueTopic].self, forKey: .topics) ?? []
+    }
+
+    /// What a visitor hears: the intro, then every topic in menu order.
     var narration: String? {
         guard let sections = content?.sections else { return nil }
-        let parts = [(sections.summary ?? sections.introduction)?.text, (sections.story ?? sections.history)?.text].compactMap { $0 }
+        let texts = topics.compactMap { topic in sections.topics.first { $0.key == topic.key }?.text }
+        let legacy = sections.topics.isEmpty ? [(sections.story ?? sections.history)?.text].compactMap { $0 } : []
+        let parts = [(sections.summary ?? sections.introduction)?.text].compactMap { $0 } + texts + legacy
         return parts.isEmpty ? nil : parts.joined(separator: " ")
     }
 }
@@ -161,24 +192,28 @@ struct ObjectContentSections: View {
                 Text("Every part cites the accepted sources. Tap a part to edit its wording. Edited or new text needs approval again.")
             }
             Section {
-                section("Summary", key: "summary", content.sections.summary,
+                section("Intro", key: "summary", content.sections.summary,
                         missing: "Not written yet. Tap Rewrite from accepted sources (needs the latest server). Until then the guide reads the introduction.")
             } header: {
-                Text("1 · Summary")
+                Text("1 · Intro (about 5 seconds)")
             } footer: {
-                Text("Spoken after “This is … by …” when the visitor says yes. About 15 seconds.")
+                Text("Spoken right after “This is … by …”.")
             }
             Section {
-                section("Story", key: "story", content.sections.story,
-                        missing: content.sections.history == nil
-                            ? "No story: the accepted sources don't tell one. Accept more sources (Find content) and rewrite."
-                            : "No story: the guide tells the history instead.")
-                section("History", key: "history", content.sections.history)
-                section("Interesting fact", key: "interesting_fact", content.sections.interestingFact)
+                ForEach(Array((state?.topics ?? []).enumerated()), id: \.element.key) { index, topic in
+                    section("\(index + 1) · \(topic.label)", key: "topic:\(topic.key)",
+                            content.sections.topics.first { $0.key == topic.key }?.asText,
+                            missing: "Not written: the accepted sources don't support it. Accept more sources and rewrite.")
+                }
+                if content.sections.topics.isEmpty {
+                    section("Story (older content)", key: "story", content.sections.story)
+                    section("History (older content)", key: "history", content.sections.history)
+                    section("Interesting fact (older content)", key: "interesting_fact", content.sections.interestingFact)
+                }
             } header: {
-                Text("2 · Content (detailed story)")
+                Text("2 · Topics (spoken menu)")
             } footer: {
-                Text("Spoken when the visitor asks to hear more.")
+                Text("After the intro the guide offers the topics this object has: “One, History. Two, Fun facts… Which one?” Change the topics for the whole venue in the venue's ⋯ menu.")
             }
             Section("On screen only") {
                 section("Introduction", key: "introduction", content.sections.introduction)
@@ -238,6 +273,8 @@ struct ObjectContentSections: View {
             var texts = facts.map(\.text)
             texts[index] = text
             changes["facts"] = texts
+        } else if target.id.hasPrefix("topic:") {
+            changes["topics"] = [String(target.id.dropFirst(6)): text]
         } else {
             changes[target.id] = text
         }
@@ -350,6 +387,82 @@ struct TextPreview: View {
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showing = false } } }
             }
             .presentationDetents([.medium, .large])
+        }
+    }
+}
+
+
+// MARK: - Venue content topics
+
+/// The topics visitors can choose from after an object's intro, for the whole
+/// venue: add, rename, reorder (menu order), remove. The content writer fills
+/// one text per topic for each object on the next "Rewrite".
+struct VenueTopicsView: View {
+    let api: AdminAPI
+    let venue: AdminVenue
+    @State private var topics: [VenueTopic] = []
+    @State private var loaded = false
+    @State private var saving = false
+    @State private var error: String?
+    @State private var lastSaved: [VenueTopic] = []
+    @State private var newLabel = ""
+    private var saved: Bool { loaded && topics == lastSaved }
+
+    var body: some View {
+        List {
+            if let error { Text(error).foregroundStyle(.red) }
+            Section {
+                ForEach($topics) { $topic in
+                    VStack(alignment: .leading, spacing: 6) {
+                        TextField("Name (e.g. History)", text: $topic.label).font(.headline)
+                        TextField("What to write (optional guidance for the AI)", text: $topic.guidance, axis: .vertical)
+                            .font(.caption).lineLimit(1...4)
+                    }
+                }
+                .onMove { topics.move(fromOffsets: $0, toOffset: $1) }
+                .onDelete { topics.remove(atOffsets: $0) }
+                HStack {
+                    TextField("New topic", text: $newLabel)
+                    Button("Add") {
+                        topics.append(VenueTopic(key: nil, label: newLabel.trimmingCharacters(in: .whitespaces), guidance: ""))
+                        newLabel = ""
+                    }
+                    .disabled(newLabel.trimmingCharacters(in: .whitespaces).isEmpty || topics.count >= 6)
+                }
+            } header: {
+                Text("Spoken menu, in this order")
+            } footer: {
+                Text("Visitors hear: “One, \(topics.first?.label ?? "History"). Two, …  Which one?” Up to 6 topics. Renaming keeps the written texts. After changing topics, rewrite each object's content, approve it, then Prepare venue for download.")
+            }
+        }
+        .navigationTitle("Content topics")
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) { EditButton() }
+            ToolbarItem(placement: .bottomBar) {
+                Button(saving ? "Saving…" : saved ? "Saved" : "Save topics") { Task { await save() } }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(saving || saved || topics.isEmpty || topics.contains { $0.label.trimmingCharacters(in: .whitespaces).isEmpty })
+            }
+        }
+        .task {
+            guard !loaded else { return }
+            do {
+                topics = try await api.venueTopics(venue: venue.id)
+                lastSaved = topics
+                loaded = true
+            } catch { self.error = error.localizedDescription }
+        }
+    }
+
+    private func save() async {
+        saving = true
+        defer { saving = false }
+        do {
+            topics = try await api.setVenueTopics(venue: venue.id, topics: topics)
+            lastSaved = topics
+            error = nil
+        } catch {
+            self.error = error.localizedDescription
         }
     }
 }

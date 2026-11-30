@@ -302,11 +302,6 @@ struct CameraScreen: View {
     // MARK: Voice-first visit
 
     private func startVisit() async {
-        let client = VenueAPIClient(baseURL: VenueAPIClient.configuredBaseURL)
-        let venueID = package.manifest.venueID, version = package.manifest.packageVersion
-        narrator.storyProvider = { exhibit in
-            await client.narration(objectID: exhibit.id, venueID: venueID, referenceVersion: version)
-        }
         model.onNewExhibit = { [weak narrator] in narrator?.exhibitRecognised($0) }
         nowPlaying = NowPlaying(narrator: narrator, venueName: package.manifest.venueName)
         if NarratorSettings.useNaturalVoice, NaturalVoice.shared.isDownloaded {
@@ -691,13 +686,17 @@ struct NarratorBar: View {
             EmptyView()
         case .asking:
             VStack(alignment: .leading, spacing: 8) {
-                Text(narrator.asksForStory ? "Hear the story of \(name ?? "this object")?"
-                     : "Hear more about \(name ?? "this object")?").font(.headline)
-                Text("Say “yes” or “no”").font(.caption).foregroundStyle(.secondary)
-                HStack {
-                    Button("Tell me") { narrator.accept() }.buttonStyle(.borderedProminent)
-                    Button("Not now") { narrator.stop() }.buttonStyle(.bordered)
+                Text("Hear about \(name ?? "this object")").font(.headline)
+                Text(narrator.menu.count > 1 ? "Say a number or a topic, or “no”" : "Say “yes” or “no”")
+                    .font(.caption).foregroundStyle(.secondary)
+                ForEach(Array(narrator.menu.enumerated()), id: \.element.key) { index, topic in
+                    Button { narrator.select(topic) } label: {
+                        Label(topic.label.capitalized, systemImage: "\(index + 1).circle.fill")
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .buttonStyle(.borderedProminent)
                 }
+                Button("Not now") { narrator.stop() }.buttonStyle(.bordered)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding()

@@ -245,6 +245,7 @@ struct ObjectsView: View {
     @State private var package: PreparedPackage?
     @State private var packageError: String?
     @State private var deletingVenue = false
+    @State private var editingTopics = false
     @State private var venueDeleted = false
     @Environment(\.dismiss) private var dismiss
 
@@ -323,9 +324,11 @@ struct ObjectsView: View {
             Button { creating = true } label: { Image(systemName: "plus") }
             NavigationLink { ScoreTestView(api: api, venue: venue, focusObjectID: nil) } label: { Image(systemName: "scope") }
             Menu {
+                Button("Content topics…", systemImage: "list.number") { editingTopics = true }
                 Button("Delete venue…", systemImage: "trash", role: .destructive) { deletingVenue = true }
             } label: { Image(systemName: "ellipsis.circle") }
         }
+        .navigationDestination(isPresented: $editingTopics) { VenueTopicsView(api: api, venue: venue) }
         .sheet(isPresented: $deletingVenue, onDismiss: { if venueDeleted { dismiss() } }) {
             DeleteVenueView(api: api, venue: venue) { venueDeleted = true }  // then back to the venue list
         }

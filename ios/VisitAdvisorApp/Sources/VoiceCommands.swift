@@ -5,6 +5,36 @@ import Speech
 /// Spoken commands understood during a visit.
 enum VoiceCommand: Equatable {
     case yes, no, stop, repeatLast, more, whatIsThis, whatElse, pauseGuide, resumeGuide, help
+    /// A spoken menu choice, 1-based ("two", "number two", "fun facts").
+    case choice(Int)
+
+    /// The topics of the spoken menu that is open now (set by the narrator),
+    /// so their names can be said instead of a number.
+    nonisolated(unsafe) static var menuLabels: [String] = []
+
+    static let numberWords: [(Int, [String])] = [
+        (1, ["one", "1", "first", "won"]), (2, ["two", "2", "second", "to", "too"]),
+        (3, ["three", "3", "third", "tree"]), (4, ["four", "4", "fourth", "for"]),
+        (5, ["five", "5", "fifth"]), (6, ["six", "6", "sixth"]),
+    ]
+
+    private static func menuChoice(_ cleaned: String) -> Int? {
+        guard !menuLabels.isEmpty else { return nil }
+        var words = cleaned.split(separator: " ").map(String.init)
+        if let first = words.first, ["number", "option", "the"].contains(first) { words.removeFirst() }
+        let phrase = words.joined(separator: " ")
+        if words.count == 1, let (number, _) = numberWords.first(where: { $0.1.contains(phrase) }),
+           number <= menuLabels.count {
+            return number
+        }
+        for (index, label) in menuLabels.enumerated() {
+            let name = label.lowercased().filter { $0.isLetter || $0.isNumber || $0 == " " }
+            if !name.isEmpty, phrase == name || phrase.hasSuffix(" " + name) || cleaned.hasSuffix(name) {
+                return index + 1
+            }
+        }
+        return nil
+    }
 
     /// Phrases per command, lowercase. Short on purpose: a command is a whole
     /// short utterance, which keeps the narrator's own speech from triggering it.
@@ -27,10 +57,11 @@ enum VoiceCommand: Equatable {
     static func parse(_ text: String) -> VoiceCommand? {
         let cleaned = text.lowercased()
             .replacingOccurrences(of: "’", with: "'")
-            .filter { $0.isLetter || $0 == " " || $0 == "'" }
+            .filter { $0.isLetter || $0.isNumber || $0 == " " || $0 == "'" }
             .split(separator: " ").joined(separator: " ")
         let words = cleaned.split(separator: " ").count
         guard words > 0, words <= maximumWords else { return nil }
+        if let choice = menuChoice(cleaned) { return .choice(choice) }
         // Exact phrase first, then a phrase at the end of the utterance
         // ("okay, tell me" → tell me).
         for (command, list) in phrases where list.contains(cleaned) { return command }
@@ -38,7 +69,7 @@ enum VoiceCommand: Equatable {
         return nil
     }
 
-    static let helpText = "You can say: what is this, yes, no, stop, repeat, tell me more, what else is here, pause guide, or resume guide."
+    static let helpText = "When I offer topics, say a number or the topic name. You can also say: what is this, yes, no, stop, repeat, tell me more, what else is here, pause guide, or resume guide."
 }
 
 /// One audio setup for the whole visit, so speaking and listening never fight
