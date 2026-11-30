@@ -16,10 +16,47 @@ PAGE = """<html><head><title>Santa train | Toy Museum</title>
 </body></html>"""
 
 
+ASSIST_ANSWERS = {
+    "identification": {
+        "title": "Santa train",
+        "maker": "Märklin",
+        "date": "c. 1925",
+        "object_type": "toy",
+        "label_text": "Santa train, Nuremberg, c. 1925",
+        "search_query": "Santa train clockwork toy Nuremberg",
+        "confidence": "high",
+    },
+    "topicsuggestions": {
+        "topics": [
+            {"label": "How it works", "guidance": "The clockwork. At most 150 words."},
+            {"label": "History", "guidance": "Duplicate of a venue topic."},
+        ]
+    },
+}
+
+
 def openai_handler(calls):
     def handle(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
         calls.append(body)
+        name = ((body.get("text") or {}).get("format") or {}).get("name")
+        if name in ASSIST_ANSWERS:
+            return httpx.Response(
+                200,
+                json={
+                    "output": [
+                        {
+                            "type": "message",
+                            "content": [
+                                {
+                                    "type": "output_text",
+                                    "text": json.dumps(ASSIST_ANSWERS[name]),
+                                }
+                            ],
+                        }
+                    ]
+                },
+            )
         if body.get("tools"):
             text = (
                 "https://museum.example/santa — the museum's collection page\n"
@@ -66,6 +103,11 @@ def openai_handler(calls):
                     "evidence_ids": [first],
                 },
                 {"key": "unknown", "text": "Dropped.", "evidence_ids": [first]},
+                {
+                    "key": "how_it_works",
+                    "text": "A spring drives the wheels.",
+                    "evidence_ids": [first],
+                },
                 {
                     "key": "history",
                     "text": "Made in Nuremberg.",
@@ -305,6 +347,23 @@ def gemini_handler(calls, grounding=True):
             )
         schema = body["generationConfig"]["responseJsonSchema"]
         assert "$ref" not in json.dumps(schema)
+        if "label_text" in schema.get("properties", {}):
+            answer = ASSIST_ANSWERS["identification"]
+        elif "topics" in schema.get("properties", {}) and "summary" not in schema.get(
+            "properties", {}
+        ):
+            answer = ASSIST_ANSWERS["topicsuggestions"]
+        else:
+            answer = None
+        if answer is not None:
+            return httpx.Response(
+                200,
+                json={
+                    "candidates": [
+                        {"content": {"parts": [{"text": json.dumps(answer)}]}}
+                    ]
+                },
+            )
         # Reuse the OpenAI fake's answer for the same evidence catalog.
         fake = openai(
             httpx.Request(
@@ -393,3 +452,82 @@ def test_gemini_is_chosen_when_its_key_is_set(setup):  # noqa: F811 - fixture
     ai = content_ai(request)
     assert ai.generator.provider == "gemini" and ai.researcher.provider == "gemini"
     settings.gemini_api_key = None
+
+
+def test_photo_and_object_topics(content):
+    from tests.test_admin_photos import jpeg
+
+    client, db, calls = content
+    db["admin_reference_photos"].rows.append(
+        {
+            "_id": __import__("bson").ObjectId(),
+            "location_id": db["objects"].rows[0]["location_id"],
+            "object_id": str(db["objects"].rows[0]["_id"]),
+            "slot": 0,
+            "data": jpeg(),
+            "content_type": "image/jpeg",
+        }
+    )
+    state = client.post(CONTENT + "/auto", headers=HEADERS).json()
+    # The photo is read first and only improves the search.
+    seen = state["identification"]
+    assert seen["status"] == "done" and seen["result"]["maker"] == "Märklin"
+    image_call = next(
+        c for c in calls if c["text"]["format"]["name"] == "identification"
+    )
+    image = image_call["input"][0]["content"][1]
+    assert image["type"] == "input_image"
+    assert image["image_url"].startswith("data:image/jpeg;base64,")
+    search = next(c for c in calls if c.get("tools"))
+    assert "Märklin" in search["input"] and "Label text" in search["input"]
+    # One extra topic for this object; a duplicate of a venue topic is dropped.
+    topics = [(t["key"], t["object_only"]) for t in state["topics"]]
+    assert topics[-1] == ("how_it_works", True)
+    assert [k for k, _ in topics].count("history") == 1
+    keys = [t["key"] for t in state["content"]["sections"]["topics"]]
+    assert keys == ["history", "story", "how_it_works"]
+
+    # Staff remove it and add their own; the AI does not suggest again.
+    state = client.put(
+        CONTENT + "/topics", headers=HEADERS, json={"labels": ["The maker"]}
+    ).json()
+    assert [t["key"] for t in state["topics"] if t["object_only"]] == ["the_maker"]
+    assert (
+        client.put(
+            CONTENT + "/topics", headers=HEADERS, json={"labels": ["History"]}
+        ).status_code
+        == 422
+    )
+    calls.clear()
+    client.post(CONTENT + "/auto", headers=HEADERS)
+    names = [(c.get("text") or {}).get("format", {}).get("name") for c in calls]
+    assert "topicsuggestions" not in names
+    assert "identification" not in names  # same photo: not read again
+
+
+def test_package_guide_includes_object_topics():
+    from app.modules.knowledge.topics import DEFAULT_TOPICS, all_topics, guide_content
+
+    prepared = {
+        "content": {
+            "summary": None,
+            "introduction": {"text": "Intro.", "citations": []},
+            "topics": [
+                {"key": "history", "text": "Old.", "citations": []},
+                {"key": "how_it_works", "text": "Springs.", "citations": []},
+            ],
+            "facts": [],
+            "story": None,
+            "history": None,
+            "interesting_fact": None,
+        },
+    }
+    obj = {
+        "object_topics": [
+            {"key": "how_it_works", "label": "How it works", "guidance": ""}
+        ]
+    }
+    topics = all_topics(DEFAULT_TOPICS, obj)
+    assert [t.key for t in topics][-1] == "how_it_works"
+    assert all_topics(DEFAULT_TOPICS, {})[-1].key == "story"
+    assert guide_content(prepared, topics) is None  # not approved: nothing

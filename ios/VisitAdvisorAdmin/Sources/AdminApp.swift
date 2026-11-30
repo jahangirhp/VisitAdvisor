@@ -421,7 +421,7 @@ struct NewObjectView: View {
                 Section {
                     Toggle(isOn: $writeWithAI) { Label("Write content with AI", systemImage: "sparkles") }
                 } footer: {
-                    Text("While you take photos, AI finds web pages about this object and drafts the visitor text. You approve it on the object page.")
+                    Text("After the photos, AI reads the label in the photo, finds web pages about this object and drafts the visitor text. You approve it on the object page.")
                 }
                 if let error { Text(error).foregroundStyle(.red) }
             }
@@ -435,7 +435,15 @@ struct NewObjectView: View {
             }
             .navigationDestination(item: $created) { object in
                 CaptureView(api: api, venue: venue, objectID: object.id, objectType: object.type,
-                            sourceID: object.sourceIDs.last) { dismiss() }
+                            sourceID: object.sourceIDs.last) {
+                    if writeWithAI {
+                        // After the photos, so the AI can read the label too. Runs on
+                        // the server; the object page shows progress and the result.
+                        let api = api, venueID = venue.id, objectID = object.id
+                        Task.detached { _ = try? await api.writeWithAI(venue: venueID, object: objectID) }
+                    }
+                    dismiss()
+                }
             }
         }
     }
@@ -447,11 +455,6 @@ struct NewObjectView: View {
             created = try await api.createObject(venue: venue.id, name: name.trimmingCharacters(in: .whitespaces), type: type,
                                                  year: year.trimmingCharacters(in: .whitespaces),
                                                  description: description.trimmingCharacters(in: .whitespaces))
-            if writeWithAI, let created {
-                let api = api, venueID = venue.id, objectID = created.id
-                // Runs on the server; the object page shows progress and the result.
-                Task.detached { _ = try? await api.writeWithAI(venue: venueID, object: objectID) }
-            }
         } catch { self.error = error.localizedDescription }
     }
 }

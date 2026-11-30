@@ -68,7 +68,29 @@ def describe(obj: dict[str, Any], venue: dict[str, Any] | None) -> str:
         parts.append(
             f"Held at: {venue.get('name', '')}" + (f" ({place})" if place else "")
         )
+    seen = photo_hints(obj)
+    if seen:
+        parts.append(
+            "Read from a photo of the object (may be wrong; staff details "
+            "above take priority):"
+        )
+        parts.extend(f"  {line}" for line in seen)
     return "\n".join(parts)
+
+
+def photo_hints(obj: dict[str, Any]) -> list[str]:
+    found = (obj.get("content_identification") or {}).get("result") or {}
+    labels = {
+        "label_text": "Label text",
+        "title": "Title",
+        "maker": "Maker",
+        "date": "Date",
+        "object_type": "Kind",
+        "search_query": "Suggested search",
+    }
+    return [
+        f"{label}: {str(found[k])[:800]}" for k, label in labels.items() if found.get(k)
+    ]
 
 
 # ---------------------------------------------------------------- address safety
@@ -178,7 +200,13 @@ def page_text(html: str) -> tuple[str, list[str]]:
 
 def keywords(obj: dict[str, Any]) -> set[str]:
     words: set[str] = set()
-    for value in (obj.get("name"), obj.get("creator")):
+    found = (obj.get("content_identification") or {}).get("result") or {}
+    for value in (
+        obj.get("name"),
+        obj.get("creator"),
+        found.get("title"),
+        found.get("maker"),
+    ):
         for word in re.findall(r"[^\W\d_]{4,}", str(value or ""), flags=re.UNICODE):
             words.add(word.lower())
     return words

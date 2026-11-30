@@ -14,7 +14,7 @@ from starlette.concurrency import run_in_threadpool
 
 from app.core.config import Settings
 from app.modules.admin.reference_focus import FOCUS_VERSION
-from app.modules.knowledge.topics import guide_content, venue_topics
+from app.modules.knowledge.topics import all_topics, guide_content, venue_topics
 from app.modules.live_camera.export import catalog_object
 from app.modules.live_camera.geometry import requires_geometry, validate_local
 from app.modules.live_camera.inference import (
@@ -135,6 +135,7 @@ class AtlasCameraReferences:
                         "source_ids",
                         "recognition_disabled",
                         "prepared_content",
+                        "object_topics",
                     )
                 },
             )
@@ -146,7 +147,10 @@ class AtlasCameraReferences:
         topics = await venue_topics(self.db, str(self.location_id))
         self.guide = {}
         for item in objects:
-            guide = guide_content(item.pop("prepared_content", None), topics)
+            guide = guide_content(
+                item.pop("prepared_content", None),
+                all_topics(topics, {"object_topics": item.pop("object_topics", None)}),
+            )
             if guide:
                 self.guide[str(item["_id"])] = guide
         if self.discover_objects:

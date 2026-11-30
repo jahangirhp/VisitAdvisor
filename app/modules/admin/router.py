@@ -625,6 +625,7 @@ class ContentAI:
     """The configured content AI: a source finder and a writer, plus clients."""
 
     def __init__(self, provider: str, ai: Any, pages: Any, settings: Any) -> None:
+        from app.modules.knowledge.assist import GeminiJson, OpenAIJson
         from app.modules.knowledge.free import FreeResearcher, GeminiContentGenerator
         from app.modules.knowledge.provider import OpenAIContentGenerator
         from app.modules.knowledge.research import WebResearcher
@@ -634,10 +635,12 @@ class ContentAI:
             model = settings.gemini_model
             self.researcher: Any = FreeResearcher(ai, model, pages)
             self.generator: Any = GeminiContentGenerator(ai, model)
+            self.assist: Any = GeminiJson(ai, model)
         else:
             model = settings.llm_model
             self.researcher = WebResearcher(ai, model, pages)
             self.generator = OpenAIContentGenerator(ai, model)
+            self.assist = OpenAIJson(ai, model)
 
     async def __aenter__(self) -> "ContentAI":
         return self
@@ -734,7 +737,7 @@ async def find_content(
     the server and only passages about the object are kept for review."""
     async with content_ai(request) as ai:
         return await ContentService(database).research(
-            validate_id(location_id), validate_id(object_id), ai.researcher
+            validate_id(location_id), validate_id(object_id), ai.researcher, ai.assist
         )
 
 
@@ -750,6 +753,7 @@ async def write_content_with_ai(
             validate_id(object_id),
             ai.researcher,
             ai.generator,
+            ai.assist,
         )
 
 
@@ -780,6 +784,21 @@ async def write_content(
         return await ContentService(database).generate(
             validate_id(location_id), validate_id(object_id), ai.generator
         )
+
+
+class ObjectTopics(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    labels: list[NonBlank] = Field(max_length=2)
+
+
+@router.put(ContentPath + "/topics")
+async def set_object_topics(
+    location_id: str, object_id: str, topics: ObjectTopics, database: Database
+) -> dict[str, Any]:
+    """This object's own extra topics (at most two), on top of the venue's."""
+    return await ContentService(database).set_object_topics(
+        validate_id(location_id), validate_id(object_id), topics.labels
+    )
 
 
 @router.patch(ContentPath)

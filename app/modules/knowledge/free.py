@@ -166,6 +166,13 @@ class FreeResearcher(WebResearcher):
         name = str(obj.get("name") or "").strip()
         creator = str(obj.get("creator") or "").strip()
         queries = [f"{name} {creator}".strip(), name] if creator else [name]
+        seen = (obj.get("content_identification") or {}).get("result") or {}
+        if seen.get("confidence") in ("high", "medium"):
+            title = " ".join(
+                str(v) for v in (seen.get("title"), seen.get("maker")) if v
+            ).strip()
+            queries = [q for q in (title, *queries) if q]
+        queries = list(dict.fromkeys(queries))
         found: dict[str, str] = {}
         for language in WIKI_LANGUAGES:
             for query in queries:

@@ -9,7 +9,7 @@ them would make the object's prepared photos outdated for the camera.
 """
 
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 from uuid import uuid4
 
 from bson import ObjectId
@@ -19,7 +19,17 @@ from app.core.exceptions import ApplicationError
 from app.modules.knowledge.models import PreparedContent
 from app.modules.knowledge.provider import ContentGenerator, GenerationFailure
 from app.modules.knowledge.research import RESEARCH_VERSION, WebResearcher
-from app.modules.knowledge.topics import venue_topics
+from app.modules.knowledge.topics import (
+    MAX_OBJECT_TOPICS,
+    ContentTopic,
+    all_topics,
+    object_topics,
+    topic_key,
+    venue_topics,
+)
+
+if TYPE_CHECKING:
+    from app.modules.knowledge.assist import JsonAI
 
 SECTIONS = ("summary", "introduction", "story", "history", "interesting_fact")
 AUTO_SOURCES = 4  # sources the one-tap AI button accepts at first
@@ -56,7 +66,10 @@ class ContentService:
                 "generated_at": model.generated_at.isoformat(),
                 "source_ids": model.source_ids,
             }
-        topics = await venue_topics(self.db, location_id)
+        venue = await venue_topics(self.db, location_id)
+        own = {t.key for t in object_topics(obj)}
+        topics = all_topics(venue, obj)
+        seen = obj.get("content_identification") or {}
         auto = obj.get("content_auto") or {}
         auto_status = auto.get("status", "none")
         started = auto.get("started_at")
@@ -65,7 +78,16 @@ class ContentService:
             if age.total_seconds() > AUTO_STALE_SECONDS:
                 auto_status = "failed"
         return {
-            "topics": [topic.model_dump() for topic in topics],
+            "topics": [
+                {**topic.model_dump(), "object_only": topic.key in own}
+                for topic in topics
+            ],
+            "identification": {
+                "status": seen.get("status", "none"),
+                "error": seen.get("error"),
+                "result": seen.get("result"),
+                "photo_id": seen.get("photo_id"),
+            },
             "auto": {
                 "status": auto_status,
                 "error": auto.get("error"),
@@ -81,9 +103,120 @@ class ContentService:
             "content": content,
         }
 
-    async def research(
-        self, location_id: str, object_id: str, researcher: WebResearcher
+    async def identify(self, location_id: str, object_id: str, ai: "JsonAI") -> None:
+        """Reads the object's first photo (label text, title, maker) to give the
+        web search better terms. Never fails the search: errors are recorded."""
+        from app.modules.knowledge.assist import identify
+        from app.modules.knowledge.research import describe
+
+        obj = await self._object(location_id, object_id)
+        photos = await (
+            self.db["admin_reference_photos"]
+            .find({"location_id": location_id, "object_id": object_id})
+            .sort("slot", 1)
+            .to_list()
+        )
+        photo = next((p for p in photos if not p.get("disabled")), None)
+        if photo is None:
+            return
+        photo_id = str(photo["_id"])
+        previous = obj.get("content_identification") or {}
+        if previous.get("photo_id") == photo_id and previous.get("status") == "done":
+            return
+        record: dict[str, Any] = {
+            "photo_id": photo_id,
+            "model": ai.model,
+            "identified_at": datetime.now(UTC).isoformat(),
+        }
+        try:
+            found = await identify(
+                ai, bytes(photo["data"]), photo.get("content_type"), describe(obj, None)
+            )
+            record |= {"status": "done", "error": None, "result": found.model_dump()}
+        except GenerationFailure as failure:
+            record |= {"status": "failed", "error": str(failure), "result": None}
+        except ApplicationError as error:  # unreadable image
+            record |= {"status": "failed", "error": error.code, "result": None}
+        await self.objects.update_one(
+            {"_id": obj["_id"]}, {"$set": {"content_identification": record}}
+        )
+
+    async def suggest_topics(
+        self, location_id: str, object_id: str, ai: "JsonAI"
+    ) -> None:
+        """Once per object: up to two extra topics that suit this object and that
+        its accepted sources support. Staff can remove or add them later."""
+        from app.modules.knowledge.assist import suggest_topics
+        from app.modules.knowledge.research import describe
+
+        obj = await self._object(location_id, object_id)
+        if "object_topics" in obj:
+            return  # already decided (by the AI or by staff)
+        passages: list[str] = []
+        for sid in obj.get("content_source_ids", []):
+            if ObjectId.is_valid(sid):
+                source = await self.sources.find_one(
+                    {"_id": ObjectId(sid)}, {"raw_record": 1}
+                )
+                record = (source or {}).get("raw_record") or {}
+                passages.extend(str(p) for p in record.get("passages", []))
+        if not passages:
+            return
+        try:
+            topics = await suggest_topics(
+                ai,
+                describe(obj, None),
+                passages,
+                await venue_topics(self.db, location_id),
+            )
+        except GenerationFailure:
+            return  # optional: the venue topics are enough
+        await self.objects.update_one(
+            {"_id": obj["_id"]},
+            {"$set": {"object_topics": [t.model_dump() for t in topics]}},
+        )
+
+    async def set_object_topics(
+        self, location_id: str, object_id: str, labels: list[str]
     ) -> dict[str, Any]:
+        obj = await self._object(location_id, object_id)
+        venue = await venue_topics(self.db, location_id)
+        current = {t.label.lower(): t for t in object_topics(obj)}
+        taken = {t.key for t in venue}
+        topics: list[ContentTopic] = []
+        for label in labels[:MAX_OBJECT_TOPICS]:
+            label = " ".join(label.split())[:60]
+            key = topic_key(label)
+            if not label or key in taken:
+                raise ApplicationError(
+                    "DUPLICATE_TOPIC", f"“{label}” is already a topic.", 422
+                )
+            taken.add(key)
+            keep = current.get(label.lower())
+            topics.append(
+                keep
+                or ContentTopic(
+                    key=key,
+                    label=label,
+                    guidance=f"What the sources say about {label.lower()}. "
+                    "At most 150 words.",
+                )
+            )
+        await self.objects.update_one(
+            {"_id": obj["_id"]},
+            {"$set": {"object_topics": [t.model_dump() for t in topics]}},
+        )
+        return await self.state(location_id, object_id)
+
+    async def research(
+        self,
+        location_id: str,
+        object_id: str,
+        researcher: WebResearcher,
+        assist: "JsonAI | None" = None,
+    ) -> dict[str, Any]:
+        if assist is not None:
+            await self.identify(location_id, object_id, assist)
         obj = await self._object(location_id, object_id)
         venue = await self.db["locations"].find_one(
             {"_id": ObjectId(location_id)}, {"name": 1, "city": 1, "country": 1}
@@ -208,7 +341,7 @@ class ContentService:
                 generator,
                 force=True,
                 source_ids=own + content_ids,
-                topics=await venue_topics(self.db, location_id),
+                topics=all_topics(await venue_topics(self.db, location_id), obj),
             )
         except GenerationFailure as failure:
             messages = {
@@ -237,6 +370,7 @@ class ContentService:
         object_id: str,
         researcher: WebResearcher,
         generator: ContentGenerator,
+        assist: "JsonAI | None" = None,
     ) -> dict[str, Any]:
         """One tap: search the web by the object's name, accept the pages that
         hold passages about it, and write the visitor text from them.
@@ -259,7 +393,7 @@ class ContentService:
 
         await mark("running")
         try:
-            state = await self.research(location_id, object_id, researcher)
+            state = await self.research(location_id, object_id, researcher, assist)
             if state["research"]["status"] == "failed":
                 raise ApplicationError(
                     "RESEARCH_FAILED",
@@ -283,6 +417,8 @@ class ContentService:
                 await self.decide(
                     location_id, object_id, candidate["id"], "accepted", auto=True
                 )
+            if assist is not None:
+                await self.suggest_topics(location_id, object_id, assist)
             try:
                 state = await self.generate(location_id, object_id, generator)
             except ApplicationError as error:

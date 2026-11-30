@@ -94,7 +94,26 @@ struct ContentState: Decodable {
         let error: String?
     }
 
+    /// What the AI read from the object's first photo (search hints only).
+    struct Identification: Decodable {
+        struct Result: Decodable {
+            let title: String?
+            let maker: String?
+            let date: String?
+            let labelText: String?
+            let confidence: String?
+            enum CodingKeys: String, CodingKey {
+                case title, maker, date, confidence
+                case labelText = "label_text"
+            }
+        }
+        let status: String
+        let error: String?
+        let result: Result?
+    }
+
     let research: Research
+    let identification: Identification?
     let auto: Auto?
     var aiRunning: Bool { auto?.status == "running" }
     let acceptedSourceIDs: [String]
@@ -102,7 +121,7 @@ struct ContentState: Decodable {
     /// The venue's content topics, in menu order.
     let topics: [VenueTopic]
     enum CodingKeys: String, CodingKey {
-        case research, content, topics, auto
+        case research, content, topics, auto, identification
         case acceptedSourceIDs = "accepted_source_ids"
     }
 
@@ -110,6 +129,7 @@ struct ContentState: Decodable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         research = try container.decode(Research.self, forKey: .research)
         auto = try container.decodeIfPresent(Auto.self, forKey: .auto)
+        identification = try container.decodeIfPresent(Identification.self, forKey: .identification)
         acceptedSourceIDs = try container.decode([String].self, forKey: .acceptedSourceIDs)
         content = try container.decodeIfPresent(Content.self, forKey: .content)
         topics = try container.decodeIfPresent([VenueTopic].self, forKey: .topics) ?? []
@@ -136,6 +156,8 @@ struct ObjectContentSections: View {
     @State private var working: String?
     @State private var error: String?
     @State private var editing: EditTarget?
+    @State private var addingTopic = false
+    @State private var newTopic = ""
 
     struct EditTarget: Identifiable {
         let id: String  // section key, or "fact-N"
@@ -162,6 +184,7 @@ struct ObjectContentSections: View {
             if working == nil, state?.auto?.status == "failed", let failure = state?.auto?.error {
                 Text(failure).font(.caption).foregroundStyle(.orange)
             }
+            photoReading
             Button {
                 run("Searching the web… this can take a minute") {
                     try await api.findContent(venue: venueID, object: objectID)
@@ -179,6 +202,16 @@ struct ObjectContentSections: View {
             Text("AI finds web pages about this object by its name and writes the visitor text from them. Check it, then tap Approve.")
         }
         .task(id: state?.aiRunning == true) { await followAI() }
+        .alert("Topic for this object", isPresented: $addingTopic) {
+            TextField("e.g. How it works", text: $newTopic)
+            Button("Add") {
+                let label = newTopic.trimmingCharacters(in: .whitespaces)
+                if !label.isEmpty { setObjectTopics(objectTopicLabels + [label]) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Then tap Rewrite with AI to write it.")
+        }
 
         if let candidates = state?.research.candidates, !candidates.isEmpty {
             Section("Sources found") {
@@ -228,10 +261,24 @@ struct ObjectContentSections: View {
                 Text("Spoken right after “This is … by …”.")
             }
             Section {
-                ForEach(Array((state?.topics ?? []).enumerated()), id: \.element.key) { index, topic in
-                    section("\(index + 1) · \(topic.label)", key: "topic:\(topic.key)",
-                            content.sections.topics.first { $0.key == topic.key }?.asText,
-                            missing: "Not written: the accepted sources don't support it. Accept more sources and rewrite.")
+                ForEach(Array((state?.topics ?? []).enumerated()), id: \.element.id) { index, topic in
+                    let key = topic.key ?? topic.label
+                    section("\(index + 1) · \(topic.label)" + (topic.objectOnly == true ? " · this object only" : ""),
+                            key: "topic:\(key)",
+                            content.sections.topics.first { $0.key == key }?.asText,
+                            missing: topic.objectOnly == true
+                                ? "Not written yet. Tap Rewrite with AI to fill it."
+                                : "Not written: the accepted sources don't support it. Accept more sources and rewrite.")
+                    if topic.objectOnly == true {
+                        Button("Remove “\(topic.label)”", role: .destructive) { removeObjectTopic(topic.label) }
+                            .font(.caption)
+                    }
+                }
+                if objectTopicLabels.count < 2 {
+                    Button { newTopic = ""; addingTopic = true } label: {
+                        Label("Add a topic for this object", systemImage: "plus")
+                    }
+                    .font(.caption)
                 }
                 if content.sections.topics.isEmpty {
                     section("Story (older content)", key: "story", content.sections.story)
@@ -241,7 +288,7 @@ struct ObjectContentSections: View {
             } header: {
                 Text("2 · Topics (spoken menu)")
             } footer: {
-                Text("After the intro the guide offers the topics this object has: “One, History. Two, Fun facts… Which one?” Change the topics for the whole venue in the venue's ⋯ menu.")
+                Text("After the intro the guide offers the topics this object has: “One, History. Two, Fun facts… Which one?” Venue topics are set in the venue's ⋯ menu; the AI may add up to two for this object only.")
             }
             Section("On screen only") {
                 section("Introduction", key: "introduction", content.sections.introduction)
@@ -288,6 +335,36 @@ struct ObjectContentSections: View {
             }
             .buttonStyle(.plain)
         }
+    }
+
+    @ViewBuilder private var photoReading: some View {
+        if let seen = state?.identification, seen.status == "done", let result = seen.result {
+            let parts = [result.title, result.maker, result.date].compactMap { $0 }
+            VStack(alignment: .leading, spacing: 2) {
+                Label("From the photo", systemImage: "camera.viewfinder").font(.caption.bold())
+                if !parts.isEmpty { Text(parts.joined(separator: " · ")).font(.caption) }
+                if let label = result.labelText {
+                    Text("Label: “\(label)”").font(.caption2).foregroundStyle(.secondary).lineLimit(3)
+                }
+                if parts.isEmpty && result.labelText == nil {
+                    Text("Nothing recognised; the name is used.").font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+        } else if state?.identification?.status == "failed" {
+            Text("Couldn't read the photo; the name is used.").font(.caption2).foregroundStyle(.secondary)
+        }
+    }
+
+    private var objectTopicLabels: [String] {
+        (state?.topics ?? []).filter { $0.objectOnly == true }.map(\.label)
+    }
+
+    private func removeObjectTopic(_ label: String) {
+        setObjectTopics(objectTopicLabels.filter { $0 != label })
+    }
+
+    private func setObjectTopics(_ labels: [String]) {
+        run("Saving topics…") { try await api.setObjectTopics(venue: venueID, object: objectID, labels: labels) }
     }
 
     /// Started from New object: check every few seconds until the AI is done.

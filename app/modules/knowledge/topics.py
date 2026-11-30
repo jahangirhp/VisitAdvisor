@@ -65,6 +65,29 @@ async def venue_topics(database: Any, location_id: str) -> list[ContentTopic]:
         return list(DEFAULT_TOPICS)
 
 
+MAX_OBJECT_TOPICS = 2
+
+
+def object_topics(obj: dict[str, Any]) -> list[ContentTopic]:
+    """Extra topics for one object only (AI-suggested or added by staff)."""
+    try:
+        return [
+            ContentTopic.model_validate(topic)
+            for topic in (obj.get("object_topics") or [])[:MAX_OBJECT_TOPICS]
+        ]
+    except ValidationError:
+        return []
+
+
+def all_topics(
+    venue: list[ContentTopic], obj: dict[str, Any] | None
+) -> list[ContentTopic]:
+    """The venue's topics, then the object's own, without duplicate keys."""
+    keys = {topic.key for topic in venue}
+    extra = [t for t in object_topics(obj or {}) if t.key not in keys]
+    return [*venue, *extra][:8]
+
+
 def topics_prompt(topics: list[ContentTopic]) -> str:
     lines = [
         "Topics: write one entry in `topics` for each topic below that the "

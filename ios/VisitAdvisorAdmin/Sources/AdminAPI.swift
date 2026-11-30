@@ -13,7 +13,13 @@ struct VenueTopic: Codable, Hashable, Identifiable {
     var key: String?
     var label: String
     var guidance: String
+    /// In an object's content: a topic for this object only, not the venue's.
+    var objectOnly: Bool? = nil
     var id: String { key ?? label }
+    enum CodingKeys: String, CodingKey {
+        case key, label, guidance
+        case objectOnly = "object_only"
+    }
 }
 
 /// Who deleted which venue and when (`GET /admin/venue-deletions`).
@@ -389,6 +395,11 @@ struct AdminAPI: Sendable {
         } catch let failure as AdminError where failure.code == "NOT_DEPLOYED" {
             throw AdminError.server(code: "NOT_DEPLOYED", message: "The server does not have Write with AI yet. Deploy the latest server code first.", status: 404)
         }
+    }
+
+    /// This object's own extra topics (at most two), on top of the venue's.
+    func setObjectTopics(venue: String, object: String, labels: [String]) async throws -> ContentState {
+        try await contentRequest(contentURL(venue, object, "/topics"), method: "PUT", body: ["labels": labels])
     }
 
     func editContent(venue: String, object: String, changes: [String: Any]) async throws -> ContentState {
