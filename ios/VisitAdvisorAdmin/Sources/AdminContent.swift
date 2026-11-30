@@ -167,7 +167,23 @@ struct ObjectContentSections: View {
 
     var body: some View {
         Section {
+            // Modifiers on a Section apply to every row in it, so the sheet,
+            // alert and AI follow-up hang on this one row only.
             statusRow
+                .task(id: state?.aiRunning == true) { await followAI() }
+                .sheet(item: $editing) { target in
+                    EditSectionView(target: target) { newText in save(target, newText) }
+                }
+                .alert("Topic for this object", isPresented: $addingTopic) {
+                    TextField("e.g. How it works", text: $newTopic)
+                    Button("Add") {
+                        let label = newTopic.trimmingCharacters(in: .whitespaces)
+                        if !label.isEmpty { setObjectTopics(objectTopicLabels + [label]) }
+                    }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text("Then tap Rewrite with AI to write it.")
+                }
             Button {
                 run("AI is searching the web and writing… about 1–2 minutes") {
                     try await api.writeWithAI(venue: venueID, object: objectID)
@@ -200,20 +216,6 @@ struct ObjectContentSections: View {
             Text("Content")
         } footer: {
             Text("AI finds web pages about this object by its name and writes the visitor text from them. Check it, then tap Approve.")
-        }
-        .task(id: state?.aiRunning == true) { await followAI() }
-        .sheet(item: $editing) { target in
-            EditSectionView(target: target) { newText in save(target, newText) }
-        }
-        .alert("Topic for this object", isPresented: $addingTopic) {
-            TextField("e.g. How it works", text: $newTopic)
-            Button("Add") {
-                let label = newTopic.trimmingCharacters(in: .whitespaces)
-                if !label.isEmpty { setObjectTopics(objectTopicLabels + [label]) }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Then tap Rewrite with AI to write it.")
         }
 
         if let candidates = state?.research.candidates, !candidates.isEmpty {

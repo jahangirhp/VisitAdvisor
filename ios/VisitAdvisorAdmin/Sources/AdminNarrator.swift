@@ -163,11 +163,20 @@ struct ObjectDetailsFields: View {
 
     var body: some View {
         Section {
+            // Modifiers on a Section apply to every row in it, so the shared
+            // ones (save on leaving a field, the keyboard's Done) sit on one row.
             TextField("Name", text: $name)
                 .font(.headline)
                 .focused($focus, equals: .name)
                 .submitLabel(.done)
                 .onSubmit { focus = nil }
+                .onChange(of: focus) { _, _ in saveIfChanged() }
+                .toolbar {
+                    ToolbarItemGroup(placement: .keyboard) {
+                        Spacer()
+                        Button("Done") { focus = nil }
+                    }
+                }
             Picker("Type", selection: $type) {
                 ForEach(ObjectKind.allCases) { kind in
                     Section(kind.title) {
@@ -199,13 +208,6 @@ struct ObjectDetailsFields: View {
             }
         } footer: {
             Text("Tap a field to change it; it saves by itself. Your own facts help the AI find the right web pages and are shown under the name. The guide speaks the approved Content below; it reads the description only if there is none.")
-        }
-        .onChange(of: focus) { _, _ in saveIfChanged() }
-        .toolbar {
-            ToolbarItemGroup(placement: .keyboard) {
-                Spacer()
-                Button("Done") { focus = nil }
-            }
         }
     }
 
