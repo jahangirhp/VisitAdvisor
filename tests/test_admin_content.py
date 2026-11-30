@@ -244,3 +244,42 @@ def test_content_search_needs_a_server_key(setup):  # noqa: F811 - fixture
     response = client.post(CONTENT + "/research", headers=HEADERS)
     assert response.status_code == 503
     assert response.json()["error"]["code"] == "OPENAI_API_KEY_REQUIRED"
+
+
+def test_one_tap_ai_finds_accepts_and_writes(content):
+    client, db, calls = content
+    assert client.post(CONTENT + "/auto").status_code == 401
+    state = client.post(CONTENT + "/auto", headers=HEADERS).json()
+    candidate = state["research"]["candidates"][0]
+    assert candidate["decision"] == "accepted" and candidate["auto"] is True
+    assert state["accepted_source_ids"] == db["objects"].rows[0]["content_source_ids"]
+    assert state["content"]["sections"]["summary"]["text"].startswith("The Santa")
+    # Still needs a person to approve it before visitors hear it.
+    assert state["content"]["review_status"] == "unreviewed"
+    assert state["auto"]["status"] == "done"
+    assert calls[0]["tools"] == [{"type": "web_search"}]
+
+
+def test_one_tap_ai_reports_no_sources(content):
+    client, db, _ = content
+    client.app.state.content_clients = lambda: (
+        httpx.AsyncClient(transport=httpx.MockTransport(openai_handler([]))),
+        httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(404))),
+    )
+    response = client.post(CONTENT + "/auto", headers=HEADERS)
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "NO_SOURCES_FOUND"
+    state = client.get(CONTENT, headers=HEADERS).json()
+    assert state["auto"]["status"] == "failed"
+    assert "No web pages" in state["auto"]["error"]
+
+
+def test_one_tap_ai_reports_search_failure(content):
+    client, _, _ = content
+    client.app.state.content_clients = lambda: (
+        httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(401))),
+        httpx.AsyncClient(transport=httpx.MockTransport(pages_handler)),
+    )
+    response = client.post(CONTENT + "/auto", headers=HEADERS)
+    assert response.status_code == 502
+    assert response.json()["error"]["code"] == "RESEARCH_FAILED"

@@ -691,6 +691,26 @@ async def find_content(
         )
 
 
+@router.post(ContentPath + "/auto")
+async def write_content_with_ai(
+    location_id: str, object_id: str, request: Request, database: Database
+) -> dict[str, Any]:
+    """One tap: web search by name, accept the pages about the object, write
+    the visitor text. The text stays unreviewed until staff approve it."""
+    from app.modules.knowledge.provider import OpenAIContentGenerator
+    from app.modules.knowledge.research import WebResearcher
+
+    openai, pages = content_clients(request)
+    model = request.app.state.settings.llm_model
+    async with openai, pages:
+        return await ContentService(database).auto(
+            validate_id(location_id),
+            validate_id(object_id),
+            WebResearcher(openai, model, pages),
+            OpenAIContentGenerator(openai, model),
+        )
+
+
 @router.post(ContentPath + "/candidates/{candidate_id}")
 async def decide_source(
     location_id: str,

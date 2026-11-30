@@ -12,8 +12,10 @@ struct ContentState: Decodable {
         let passages: [String]
         let decision: String
         let sourceID: String?
+        /// Accepted by the "Write with AI" button rather than by a person.
+        let auto: Bool?
         enum CodingKeys: String, CodingKey {
-            case id, url, title, publisher, reason, passages, decision
+            case id, url, title, publisher, reason, passages, decision, auto
             case sourceID = "source_id"
         }
     }
@@ -86,19 +88,28 @@ struct ContentState: Decodable {
         var approved: Bool { reviewStatus == "approved" }
     }
 
+    /// The one-tap "Write with AI" job: none, running, done or failed.
+    struct Auto: Decodable {
+        let status: String
+        let error: String?
+    }
+
     let research: Research
+    let auto: Auto?
+    var aiRunning: Bool { auto?.status == "running" }
     let acceptedSourceIDs: [String]
     let content: Content?
     /// The venue's content topics, in menu order.
     let topics: [VenueTopic]
     enum CodingKeys: String, CodingKey {
-        case research, content, topics
+        case research, content, topics, auto
         case acceptedSourceIDs = "accepted_source_ids"
     }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         research = try container.decode(Research.self, forKey: .research)
+        auto = try container.decodeIfPresent(Auto.self, forKey: .auto)
         acceptedSourceIDs = try container.decode([String].self, forKey: .acceptedSourceIDs)
         content = try container.decodeIfPresent(Content.self, forKey: .content)
         topics = try container.decodeIfPresent([VenueTopic].self, forKey: .topics) ?? []
@@ -136,21 +147,38 @@ struct ObjectContentSections: View {
         Section {
             statusRow
             Button {
+                run("AI is searching the web and writing… about 1–2 minutes") {
+                    try await api.writeWithAI(venue: venueID, object: objectID)
+                }
+            } label: {
+                Label(state?.content == nil ? "Write with AI" : "Rewrite with AI", systemImage: "sparkles")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(working != nil || state?.aiRunning == true)
+            if working == nil, state?.aiRunning == true {
+                HStack { ProgressView(); Text("AI is writing this object's text…").font(.caption) }
+            }
+            if working == nil, state?.auto?.status == "failed", let failure = state?.auto?.error {
+                Text(failure).font(.caption).foregroundStyle(.orange)
+            }
+            Button {
                 run("Searching the web… this can take a minute") {
                     try await api.findContent(venue: venueID, object: objectID)
                 }
             } label: {
-                Label(state?.research.candidates.isEmpty == false ? "Find more content" : "Find content",
+                Label(state?.research.candidates.isEmpty == false ? "Find more sources" : "Choose sources myself",
                       systemImage: "magnifyingglass")
             }
-            .disabled(working != nil)
+            .disabled(working != nil || state?.aiRunning == true)
             if let working { HStack { ProgressView(); Text(working).font(.caption) } }
             if let error { Text(error).font(.caption).foregroundStyle(.red) }
         } header: {
             Text("Content")
         } footer: {
-            Text("OpenAI searches the web; the server downloads each page and keeps only passages about this object. Accept the sources that are really about it, then write the visitor text.")
+            Text("AI finds web pages about this object by its name and writes the visitor text from them. Check it, then tap Approve.")
         }
+        .task(id: state?.aiRunning == true) { await followAI() }
 
         if let candidates = state?.research.candidates, !candidates.isEmpty {
             Section("Sources found") {
@@ -262,6 +290,15 @@ struct ObjectContentSections: View {
         }
     }
 
+    /// Started from New object: check every few seconds until the AI is done.
+    private func followAI() async {
+        while state?.aiRunning == true, !Task.isCancelled {
+            try? await Task.sleep(for: .seconds(5))
+            guard !Task.isCancelled, working == nil else { continue }
+            if let fresh = try? await api.content(venue: venueID, object: objectID) { state = fresh }
+        }
+    }
+
     private func decide(_ candidate: ContentState.Candidate, accept: Bool) {
         run(nil) { try await api.decideSource(venue: venueID, object: objectID, candidate: candidate.id, accept: accept) }
     }
@@ -308,7 +345,7 @@ struct SourceRow: View {
                     }
                 }
                 Spacer()
-                Text(candidate.decision.capitalized)
+                Text(candidate.auto == true && candidate.decision == "accepted" ? "AI picked" : candidate.decision.capitalized)
                     .font(.caption2.bold())
                     .padding(.horizontal, 6).padding(.vertical, 2)
                     .background(color.opacity(0.2), in: Capsule())

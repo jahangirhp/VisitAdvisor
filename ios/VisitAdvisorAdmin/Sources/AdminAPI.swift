@@ -381,6 +381,16 @@ struct AdminAPI: Sendable {
         try await contentRequest(contentURL(venue, object, "/generate"), method: "POST", timeout: 180)
     }
 
+    /// One tap: web search by name, accept the pages about the object, write
+    /// the visitor text (1–2 minutes). The text still needs approval.
+    func writeWithAI(venue: String, object: String) async throws -> ContentState {
+        do {
+            return try await contentRequest(contentURL(venue, object, "/auto"), method: "POST", timeout: 300)
+        } catch let failure as AdminError where failure.code == "NOT_DEPLOYED" {
+            throw AdminError.server(code: "NOT_DEPLOYED", message: "The server does not have Write with AI yet. Deploy the latest server code first.", status: 404)
+        }
+    }
+
     func editContent(venue: String, object: String, changes: [String: Any]) async throws -> ContentState {
         try await contentRequest(contentURL(venue, object), method: "PATCH", body: changes)
     }

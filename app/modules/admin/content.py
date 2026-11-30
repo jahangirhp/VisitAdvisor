@@ -22,6 +22,8 @@ from app.modules.knowledge.research import RESEARCH_VERSION, WebResearcher
 from app.modules.knowledge.topics import venue_topics
 
 SECTIONS = ("summary", "introduction", "story", "history", "interesting_fact")
+AUTO_SOURCES = 4  # sources the one-tap AI button accepts at first
+AUTO_STALE_SECONDS = 600  # a "running" job older than this has died
 
 
 class ContentService:
@@ -55,8 +57,20 @@ class ContentService:
                 "source_ids": model.source_ids,
             }
         topics = await venue_topics(self.db, location_id)
+        auto = obj.get("content_auto") or {}
+        auto_status = auto.get("status", "none")
+        started = auto.get("started_at")
+        if auto_status == "running" and isinstance(started, str):
+            age = datetime.now(UTC) - datetime.fromisoformat(started)
+            if age.total_seconds() > AUTO_STALE_SECONDS:
+                auto_status = "failed"
         return {
             "topics": [topic.model_dump() for topic in topics],
+            "auto": {
+                "status": auto_status,
+                "error": auto.get("error"),
+                "started_at": started,
+            },
             "research": {
                 "status": research.get("status", "none"),
                 "researched_at": research.get("researched_at"),
@@ -111,6 +125,7 @@ class ContentService:
         object_id: str,
         candidate_id: str,
         decision: Literal["accepted", "rejected"],
+        auto: bool = False,
     ) -> dict[str, Any]:
         obj = await self._object(location_id, object_id)
         research = obj.get("content_research") or {}
@@ -155,6 +170,7 @@ class ContentService:
         if decision == "rejected" and source_id in content_ids:
             content_ids.remove(source_id)
         candidate["decision"] = decision
+        candidate["auto"] = auto
         await self.objects.update_one(
             {"_id": obj["_id"]},
             {
@@ -212,6 +228,78 @@ class ContentService:
             raise ApplicationError(
                 code, messages.get(code, "Writing the content failed; try again."), 502
             ) from None
+        return await self.state(location_id, object_id)
+
+    async def auto(
+        self,
+        location_id: str,
+        object_id: str,
+        researcher: WebResearcher,
+        generator: ContentGenerator,
+    ) -> dict[str, Any]:
+        """One tap: search the web by the object's name, accept the pages that
+        hold passages about it, and write the visitor text from them.
+
+        The result is unreviewed: staff still read and approve it, so nothing
+        reaches visitors unchecked. Staff can reject a source and rewrite.
+        """
+        obj = await self._object(location_id, object_id)
+
+        async def mark(status: str, error: str | None = None) -> None:
+            record: dict[str, Any] = {"status": status, "error": error}
+            if status == "running":
+                record["started_at"] = datetime.now(UTC).isoformat()
+            else:
+                record["started_at"] = (obj.get("content_auto") or {}).get("started_at")
+                record["finished_at"] = datetime.now(UTC).isoformat()
+            await self.objects.update_one(
+                {"_id": obj["_id"]}, {"$set": {"content_auto": record}}
+            )
+
+        await mark("running")
+        try:
+            state = await self.research(location_id, object_id, researcher)
+            if state["research"]["status"] == "failed":
+                raise ApplicationError(
+                    "RESEARCH_FAILED",
+                    "The web search failed: "
+                    + str(state["research"]["error"] or "unknown error"),
+                    502,
+                )
+            pending = [
+                c
+                for c in state["research"]["candidates"]
+                if c.get("decision") == "pending" and c.get("passages")
+            ]
+            if not state["accepted_source_ids"] and not pending:
+                raise ApplicationError(
+                    "NO_SOURCES_FOUND",
+                    "No web pages about this object were found. Add the maker, "
+                    "year or a short description and try again.",
+                    422,
+                )
+            for candidate in pending[:AUTO_SOURCES]:
+                await self.decide(
+                    location_id, object_id, candidate["id"], "accepted", auto=True
+                )
+            try:
+                state = await self.generate(location_id, object_id, generator)
+            except ApplicationError as error:
+                rest = pending[AUTO_SOURCES:]
+                if error.code != "INSUFFICIENT_EVIDENCE" or not rest:
+                    raise
+                for candidate in rest:  # not enough yet: use every page found
+                    await self.decide(
+                        location_id, object_id, candidate["id"], "accepted", auto=True
+                    )
+                state = await self.generate(location_id, object_id, generator)
+        except ApplicationError as error:
+            await mark("failed", error.message)
+            raise
+        except Exception:
+            await mark("failed", "Something went wrong; try again.")
+            raise
+        await mark("done")
         return await self.state(location_id, object_id)
 
     async def edit(

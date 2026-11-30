@@ -398,6 +398,7 @@ struct NewObjectView: View {
     @State private var saving = false
     @State private var error: String?
     @State private var created: CreatedObject?
+    @AppStorage("admin.newObjectAI") private var writeWithAI = true
 
     var body: some View {
         NavigationStack {
@@ -418,6 +419,11 @@ struct NewObjectView: View {
                 Section("Optional") {
                     TextField("Year or period", text: $year)
                     TextField("Description", text: $description, axis: .vertical).lineLimit(3...6)
+                }
+                Section {
+                    Toggle(isOn: $writeWithAI) { Label("Write content with AI", systemImage: "sparkles") }
+                } footer: {
+                    Text("While you take photos, AI finds web pages about this object and drafts the visitor text. You approve it on the object page.")
                 }
                 if let error { Text(error).foregroundStyle(.red) }
             }
@@ -443,6 +449,11 @@ struct NewObjectView: View {
             created = try await api.createObject(venue: venue.id, name: name.trimmingCharacters(in: .whitespaces), type: type,
                                                  year: year.trimmingCharacters(in: .whitespaces),
                                                  description: description.trimmingCharacters(in: .whitespaces))
+            if writeWithAI, let created {
+                let api = api, venueID = venue.id, objectID = created.id
+                // Runs on the server; the object page shows progress and the result.
+                Task.detached { _ = try? await api.writeWithAI(venue: venueID, object: objectID) }
+            }
         } catch { self.error = error.localizedDescription }
     }
 }
