@@ -12,16 +12,34 @@ enum VoiceCommand: Equatable {
     /// so their names can be said instead of a number.
     nonisolated(unsafe) static var menuLabels: [String] = []
 
-    static let numberWords: [(Int, [String])] = [
+    static let englishNumbers: [(Int, [String])] = [
         (1, ["one", "1", "first", "won"]), (2, ["two", "2", "second", "to", "too"]),
         (3, ["three", "3", "third", "tree"]), (4, ["four", "4", "fourth", "for"]),
         (5, ["five", "5", "fifth"]), (6, ["six", "6", "sixth"]),
     ]
+    static let otherNumbers: [String: [(Int, [String])]] = [
+        "nl": [(1, ["een", "één", "eerste"]), (2, ["twee", "tweede"]), (3, ["drie", "derde"]),
+               (4, ["vier", "vierde"]), (5, ["vijf", "vijfde"]), (6, ["zes", "zesde"])],
+        "de": [(1, ["eins", "ein", "erste", "erstens"]), (2, ["zwei", "zwo", "zweite"]), (3, ["drei", "dritte"]),
+               (4, ["vier", "vierte"]), (5, ["fünf", "fünfte"]), (6, ["sechs", "sechste"])],
+        "fr": [(1, ["un", "une", "premier", "première"]), (2, ["deux", "deuxième", "second"]),
+               (3, ["trois", "troisième"]), (4, ["quatre", "quatrième"]), (5, ["cinq", "cinquième"]),
+               (6, ["six", "sixième"])],
+    ]
+    /// Number words in English plus the guide's language.
+    static var numberWords: [(Int, [String])] {
+        let other = otherNumbers[NarratorSettings.languageCode] ?? []
+        return englishNumbers.map { number, words in
+            (number, words + (other.first { $0.0 == number }?.1 ?? []))
+        }
+    }
+    static let fillerWords = ["number", "option", "the", "nummer", "optie", "de", "het", "die", "der", "das",
+                              "numéro", "le", "la"]
 
     private static func menuChoice(_ cleaned: String) -> Int? {
         guard !menuLabels.isEmpty else { return nil }
         var words = cleaned.split(separator: " ").map(String.init)
-        if let first = words.first, ["number", "option", "the"].contains(first) { words.removeFirst() }
+        if let first = words.first, fillerWords.contains(first) { words.removeFirst() }
         let phrase = words.joined(separator: " ")
         if words.count == 1, let (number, _) = numberWords.first(where: { $0.1.contains(phrase) }),
            number <= menuLabels.count {
@@ -38,7 +56,53 @@ enum VoiceCommand: Equatable {
 
     /// Phrases per command, lowercase. Short on purpose: a command is a whole
     /// short utterance, which keeps the narrator's own speech from triggering it.
-    static let phrases: [(VoiceCommand, [String])] = [
+    static var phrases: [(VoiceCommand, [String])] {
+        let other = otherPhrases[NarratorSettings.languageCode] ?? []
+        return englishPhrases.map { command, list in
+            (command, list + (other.first { $0.0 == command }?.1 ?? []))
+        }
+    }
+
+    static let otherPhrases: [String: [(VoiceCommand, [String])]] = [
+        "nl": [
+            (.stop, ["stop", "stil", "wees stil", "stoppen", "hou op"]),
+            (.pauseGuide, ["pauze", "pauzeer", "gids pauzeren", "pauzeer de gids"]),
+            (.resumeGuide, ["ga verder", "verder", "hervat", "doorgaan", "start de gids"]),
+            (.whatElse, ["wat nog meer", "wat is hier nog meer", "wat is er nog"]),
+            (.whatIsThis, ["wat is dit", "wat is dat", "wat zie ik"]),
+            (.repeatLast, ["herhaal", "nog een keer", "nog eens", "opnieuw", "wat zei je"]),
+            (.more, ["meer", "vertel meer", "vertel me meer"]),
+            (.help, ["help", "hulp", "wat kan ik zeggen"]),
+            (.no, ["nee", "nee dank je", "niet nu", "overslaan", "later"]),
+            (.yes, ["ja", "graag", "ja graag", "oké", "goed", "vertel"]),
+        ],
+        "de": [
+            (.stop, ["stopp", "stop", "ruhe", "sei still", "aufhören"]),
+            (.pauseGuide, ["pause", "führung pausieren", "pausieren"]),
+            (.resumeGuide, ["weiter", "fortsetzen", "führung fortsetzen", "weitermachen"]),
+            (.whatElse, ["was noch", "was gibt es noch", "was ist hier noch"]),
+            (.whatIsThis, ["was ist das", "was ist das hier", "was sehe ich"]),
+            (.repeatLast, ["wiederholen", "noch einmal", "nochmal", "wie bitte"]),
+            (.more, ["mehr", "erzähl mehr", "erzählen sie mehr", "mehr bitte"]),
+            (.help, ["hilfe", "was kann ich sagen"]),
+            (.no, ["nein", "nein danke", "nicht jetzt", "überspringen", "später"]),
+            (.yes, ["ja", "ja bitte", "gerne", "gut", "erzähl"]),
+        ],
+        "fr": [
+            (.stop, ["stop", "arrête", "arrêtez", "silence", "tais toi", "taisez vous"]),
+            (.pauseGuide, ["pause", "mettre en pause", "mets en pause"]),
+            (.resumeGuide, ["reprendre", "reprends", "continue", "continuer", "continuez"]),
+            (.whatElse, ["quoi d'autre", "qu'y a t il d'autre", "autre chose"]),
+            (.whatIsThis, ["qu'est ce que c'est", "c'est quoi", "qu'est ce que c'est que ça"]),
+            (.repeatLast, ["répète", "répétez", "encore", "encore une fois", "pardon"]),
+            (.more, ["plus", "raconte plus", "dites m'en plus", "dis m'en plus"]),
+            (.help, ["aide", "aidez moi", "que puis je dire"]),
+            (.no, ["non", "non merci", "pas maintenant", "passer", "plus tard"]),
+            (.yes, ["oui", "oui merci", "d'accord", "volontiers", "vas y", "allez y"]),
+        ],
+    ]
+
+    static let englishPhrases: [(VoiceCommand, [String])] = [
         (.stop, ["stop", "be quiet", "quiet", "silence", "shut up", "stop talking"]),
         (.pauseGuide, ["pause guide", "pause the guide", "pause", "sleep"]),
         (.resumeGuide, ["resume guide", "resume the guide", "resume", "wake up", "start guide", "continue"]),
@@ -57,6 +121,7 @@ enum VoiceCommand: Equatable {
     static func parse(_ text: String) -> VoiceCommand? {
         let cleaned = text.lowercased()
             .replacingOccurrences(of: "’", with: "'")
+            .replacingOccurrences(of: "-", with: " ")
             .filter { $0.isLetter || $0.isNumber || $0 == " " || $0 == "'" }
             .split(separator: " ").joined(separator: " ")
         let words = cleaned.split(separator: " ").count
@@ -70,10 +135,9 @@ enum VoiceCommand: Equatable {
     }
 
     static var helpText: String {
-        (NarratorSettings.interactive ? "You can ask me questions about what you see. " : "")
-            + helpCommands
+        let phrases = GuidePhrases.current
+        return (NarratorSettings.interactive ? phrases.questionsHint : "") + phrases.help
     }
-    static let helpCommands = "When I offer topics, say a number or the topic name. You can also say: what is this, yes, no, stop, repeat, tell me more, what else is here, pause guide, or resume guide."
 }
 
 /// One audio setup for the whole visit, so speaking and listening never fight

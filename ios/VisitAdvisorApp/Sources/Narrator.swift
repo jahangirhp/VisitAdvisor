@@ -45,7 +45,12 @@ enum NarratorSettings {
     static var rate: Float {
         (UserDefaults.standard.object(forKey: rateKey) as? Double).map(Float.init) ?? AVSpeechUtteranceDefaultSpeechRate
     }
-    static var language: String { UserDefaults.standard.string(forKey: languageKey) ?? defaultLanguage }
+    static var language: String {
+        let stored = UserDefaults.standard.string(forKey: languageKey) ?? defaultLanguage
+        // Only the guide's languages; older settings may hold another one.
+        return GuidePhrases.languages.contains { $0.id == stored }
+            ? stored : (GuidePhrases.languages.first { $0.id.prefix(2) == stored.prefix(2) }?.id ?? defaultLanguage)
+    }
     static var voice: AVSpeechSynthesisVoice? {
         if let id = UserDefaults.standard.string(forKey: voiceKey), !id.isEmpty,
            let voice = AVSpeechSynthesisVoice(identifier: id) { return voice }
@@ -69,7 +74,13 @@ enum NarratorSettings {
 
     /// Cheap on purpose (no voice lookup): it is evaluated whenever a view
     /// using it is created, including at launch.
-    static var defaultLanguage: String { Locale.preferredLanguages.first ?? "en-US" }
+    /// English unless the visitor picks Dutch, German or French.
+    static let defaultLanguage = "en-US"
+    /// "en", "nl", "de" or "fr"; any other stored language counts as English.
+    static var languageCode: String {
+        let code = String(language.prefix(2))
+        return ["nl", "de", "fr"].contains(code) ? code : "en"
+    }
 }
 
 /// Announces recognised exhibits; voice-first.
@@ -168,27 +179,28 @@ final class Narrator: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
                 reopenMenu(exhibit)
             }
         case .no:
-            if case .asking = phase { stop(); say("Okay.") }
+            if case .asking = phase { stop(); say(GuidePhrases.current.okay) }
         case .stop:
             stop()
         case .repeatLast:
             repeatLast()
         case .more:
-            guard let exhibit = current else { return say("I don't see an exhibit yet.") }
+            guard let exhibit = current else { return say(GuidePhrases.current.noExhibit) }
             reopenMenu(exhibit)
         case .whatIsThis:
             stop()
-            guard let exhibit = current else { return say("I don't see an exhibit yet. Look straight at one and hold still for a moment.") }
+            guard let exhibit = current else { return say(GuidePhrases.current.noExhibitHold) }
             run { await $0.introduce(exhibit, tellAll: false) }
         case .whatElse:
             stop()
             let names = alsoInView.map(\.name)
-            say(names.isEmpty ? "I don't see any other exhibits right now."
-                : "Also here: " + ListFormatter.localizedString(byJoining: names) + ".")
+            let phrases = GuidePhrases.current
+            say(names.isEmpty ? phrases.noOthers
+                : phrases.alsoHere(ListFormatter.localizedString(byJoining: names)))
         case .pauseGuide:
             stop()
             guidePaused = true
-            say("Guide paused. Say resume guide to continue.")
+            say(GuidePhrases.current.paused)
         case .resumeGuide:
             // "Continue" with a single offered topic means: yes.
             if !guidePaused, case .asking = phase, let exhibit = current, menu.count == 1 {
@@ -196,7 +208,7 @@ final class Narrator: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
             }
             guidePaused = false
             stop()
-            say("Guide on. Look at an exhibit.")
+            say(GuidePhrases.current.guideOn)
         case .help:
             stop()
             say(VoiceCommand.helpText)
@@ -327,9 +339,8 @@ final class Narrator: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     private func introduce(_ exhibit: ExhibitContent, tellAll: Bool) async {
         guard !Task.isCancelled else { return }
         phase = .telling(exhibit.id)
-        var text = "This is \(exhibit.name)"
-        if let creator = exhibit.creator, !creator.isEmpty { text += " by \(creator)" }
-        text += "."
+        let creator = exhibit.creator.flatMap { $0.isEmpty ? nil : $0 }
+        var text = GuidePhrases.forLanguage(exhibit.textLanguage).thisIs(exhibit.name, creator)
         if let intro = exhibit.intro, !intro.isEmpty { text += " " + intro }
         await speakSegment(Segment(exhibit: exhibit, kind: .opening, text: text))
         guard !Task.isCancelled else { return }
@@ -348,7 +359,9 @@ final class Narrator: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
         stop()
         var options = remaining(of: exhibit)
         if options.isEmpty { heard[exhibit.id] = []; options = topics(of: exhibit) }
-        guard !options.isEmpty else { return say("That's all I know about \(exhibit.name).") }
+        guard !options.isEmpty else {
+            return say(GuidePhrases.forLanguage(exhibit.textLanguage).thatsAll(exhibit.name))
+        }
         run { await $0.ask(exhibit, options: options, again: false) }
     }
 
@@ -356,28 +369,30 @@ final class Narrator: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     private func ask(_ exhibit: ExhibitContent, options: [ExhibitContent.Topic], again: Bool) async {
         guard !Task.isCancelled else { return }
         guard !options.isEmpty else {
-            if again { await speak("That's everything about \(exhibit.name).") }
+            if again {
+                await speak(GuidePhrases.forLanguage(exhibit.textLanguage).everything(exhibit.name),
+                            language: exhibit.textLanguage)
+            }
             if !Task.isCancelled { phase = .idle; release() }
             return
         }
         menu = options
         phase = .asking(exhibit.id)
-        await speak(Self.menuText(options, again: again))
+        await speak(Self.menuText(options, again: again, language: exhibit.textLanguage),
+                    language: exhibit.textLanguage)
         // The answer arrives as a voice command; the menu stays open a while.
         try? await Task.sleep(for: .seconds(12))
         if !Task.isCancelled, phase == .asking(exhibit.id) { phase = .idle; menu = []; release() }
     }
 
-    static func menuText(_ options: [ExhibitContent.Topic], again: Bool) -> String {
-        if options.count == 1 {
-            let label = options[0].label.lowercased()
-            return again ? "Would you also like to hear the \(label)?" : "Would you like to hear the \(label)?"
-        }
-        let numbers = ["One", "Two", "Three", "Four", "Five", "Six"]
+    static func menuText(_ options: [ExhibitContent.Topic], again: Bool, language: String = "en") -> String {
+        let phrases = GuidePhrases.forLanguage(language)
+        if options.count == 1 { return phrases.wouldYouLike(options[0].label, again) }
+        let numbers = phrases.numbers
         let list = options.prefix(numbers.count).enumerated()
             .map { "\(numbers[$0.offset]), \($0.element.label)." }
             .joined(separator: " ")
-        return (again ? "Would you like to hear something else? " : "You can hear about: ") + list + " Which one?"
+        return (again ? phrases.somethingElse : phrases.youCanHear) + list + " " + phrases.whichOne
     }
 
     private func choose(_ topic: ExhibitContent.Topic, of exhibit: ExhibitContent) {
@@ -400,7 +415,7 @@ final class Narrator: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     /// Replays the last part (as often as asked), then offers the menu again.
     private func repeatLast() {
         guard let segment = lastSegment else {
-            guard !lastSpoken.isEmpty else { return say("I haven't said anything yet.") }
+            guard !lastSpoken.isEmpty else { return say(GuidePhrases.current.nothingYet) }
             let text = lastSpoken
             stop()
             return say(text)
@@ -418,7 +433,7 @@ final class Narrator: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
 
     private func speakSegment(_ segment: Segment) async {
         lastSegment = segment
-        await speak(segment.text)
+        await speak(segment.text, language: segment.exhibit.textLanguage)
     }
 
     // MARK: Audio
@@ -470,12 +485,16 @@ final class Narrator: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
         return data
     }()
 
-    private func speak(_ raw: String) async {
+    /// Speaks in `language` ("en", "nl", …): the chosen voice for the guide's
+    /// language, else the best installed voice for that language (an object
+    /// without a translation is told in English).
+    private func speak(_ raw: String, language: String? = nil) async {
         guard !Task.isCancelled else { return }
         let text = SpeechText.clean(raw)
         await prepareAudio()
         lastSpoken = text
-        if NarratorSettings.useNaturalVoice, NaturalVoice.shared.isReady {
+        let code = language ?? NarratorSettings.languageCode
+        if code == "en", NarratorSettings.useNaturalVoice, NaturalVoice.shared.isReady {
             do {
                 try await naturalPlayer.speak(text, voice: NarratorSettings.naturalVoice, speed: Self.naturalSpeed)
                 return
@@ -486,7 +505,8 @@ final class Narrator: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
             }
         }
         let utterance = AVSpeechUtterance(string: text)
-        utterance.voice = NarratorSettings.voice
+        utterance.voice = code == NarratorSettings.languageCode
+            ? NarratorSettings.voice : NarratorSettings.bestVoice(for: GuidePhrases.bcp47(code))
         utterance.rate = NarratorSettings.rate
         utterance.postUtteranceDelay = 0.1
         await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
@@ -589,10 +609,14 @@ struct NarratorSettingsView: View {
                 }
             }
             Section {
-                Picker("Language", selection: $language) {
-                    ForEach(languages, id: \.self) { Text(Locale.current.localizedString(forIdentifier: $0) ?? $0).tag($0) }
+                Picker("Guide language", selection: $language) {
+                    ForEach(GuidePhrases.languages, id: \.id) { Text($0.name).tag($0.id) }
                 }
                 .onChange(of: language) { voiceID = "" }
+                .onAppear {
+                    // Older versions stored any voice language; keep the guide's four.
+                    if !GuidePhrases.languages.contains(where: { $0.id == language }) { language = NarratorSettings.language }
+                }
                 Picker("Voice", selection: $voiceID) {
                     Text("Best available").tag("")
                     ForEach(voices, id: \.identifier) { voice in
@@ -615,7 +639,7 @@ struct NarratorSettingsView: View {
                     let synthesizer = tester ?? AVSpeechSynthesizer()
                     tester = synthesizer
                     synthesizer.stopSpeaking(at: .immediate)
-                    let utterance = AVSpeechUtterance(string: "This is how your museum guide will sound.")
+                    let utterance = AVSpeechUtterance(string: GuidePhrases.current.testVoice)
                     utterance.voice = NarratorSettings.voice
                     utterance.rate = Float(rate)
                     synthesizer.speak(utterance)
@@ -743,4 +767,111 @@ final class NowPlaying {
         }
         return MPMediaItemArtwork(boundsSize: size) { _ in image }
     }()
+}
+
+// MARK: - Guide languages
+
+/// What the guide says in each language. English is the default; Dutch,
+/// German and French are used when chosen in Settings. An object without an
+/// approved translation is told in English (with an English voice).
+struct GuidePhrases {
+    let code: String
+    let numbers: [String]
+    let thisIs: (String, String?) -> String
+    let youCanHear: String
+    let somethingElse: String
+    let whichOne: String
+    let wouldYouLike: (String, Bool) -> String
+    let thatsAll: (String) -> String
+    let everything: (String) -> String
+    let okay: String
+    let noExhibit: String
+    let noExhibitHold: String
+    let noOthers: String
+    let alsoHere: (String) -> String
+    let paused: String
+    let guideOn: String
+    let nothingYet: String
+    let testVoice: String
+    let help: String
+    let questionsHint: String
+
+    static let languages: [(id: String, name: String)] = [
+        ("en-US", "English"), ("nl-NL", "Nederlands"), ("de-DE", "Deutsch"), ("fr-FR", "Français"),
+    ]
+
+    static func bcp47(_ code: String) -> String {
+        languages.first { $0.id.hasPrefix(code) }?.id ?? "en-US"
+    }
+
+    static var current: GuidePhrases { forLanguage(NarratorSettings.languageCode) }
+
+    static func forLanguage(_ code: String) -> GuidePhrases {
+        switch code {
+        case "nl": dutch
+        case "de": german
+        case "fr": french
+        default: english
+        }
+    }
+
+    static let english = GuidePhrases(
+        code: "en", numbers: ["One", "Two", "Three", "Four", "Five", "Six"],
+        thisIs: { name, creator in "This is \(name)" + (creator.map { " by \($0)" } ?? "") + "." },
+        youCanHear: "You can hear about: ", somethingElse: "Would you like to hear something else? ",
+        whichOne: "Which one?",
+        wouldYouLike: { label, again in again ? "Would you also like to hear the \(label.lowercased())?" : "Would you like to hear the \(label.lowercased())?" },
+        thatsAll: { "That's all I know about \($0)." }, everything: { "That's everything about \($0)." },
+        okay: "Okay.", noExhibit: "I don't see an exhibit yet.",
+        noExhibitHold: "I don't see an exhibit yet. Look straight at one and hold still for a moment.",
+        noOthers: "I don't see any other exhibits right now.", alsoHere: { "Also here: \($0)." },
+        paused: "Guide paused. Say resume guide to continue.", guideOn: "Guide on. Look at an exhibit.",
+        nothingYet: "I haven't said anything yet.", testVoice: "This is how your museum guide will sound.",
+        help: "When I offer topics, say a number or the topic name. You can also say: what is this, yes, no, stop, repeat, tell me more, what else is here, pause guide, or resume guide.",
+        questionsHint: "You can ask me questions about what you see. ")
+
+    static let dutch = GuidePhrases(
+        code: "nl", numbers: ["Eén", "Twee", "Drie", "Vier", "Vijf", "Zes"],
+        thisIs: { name, creator in "Dit is \(name)" + (creator.map { " van \($0)" } ?? "") + "." },
+        youCanHear: "Je kunt luisteren naar: ", somethingElse: "Wil je nog iets anders horen? ",
+        whichOne: "Welke wil je?",
+        wouldYouLike: { label, again in again ? "Wil je ook \(label.lowercased()) horen?" : "Wil je \(label.lowercased()) horen?" },
+        thatsAll: { "Meer weet ik niet over \($0)." }, everything: { "Dat was alles over \($0)." },
+        okay: "Oké.", noExhibit: "Ik zie nog geen kunstwerk.",
+        noExhibitHold: "Ik zie nog geen kunstwerk. Kijk er recht naar en houd even stil.",
+        noOthers: "Ik zie nu geen andere kunstwerken.", alsoHere: { "Hier ook: \($0)." },
+        paused: "Gids gepauzeerd. Zeg ga verder om door te gaan.", guideOn: "Gids staat aan. Kijk naar een kunstwerk.",
+        nothingYet: "Ik heb nog niets gezegd.", testVoice: "Zo klinkt je museumgids.",
+        help: "Als ik onderwerpen noem, zeg dan een nummer of de naam. Je kunt ook zeggen: wat is dit, ja, nee, stop, herhaal, vertel meer, wat nog meer, pauze of ga verder.",
+        questionsHint: "Je kunt me vragen stellen over wat je ziet. ")
+
+    static let german = GuidePhrases(
+        code: "de", numbers: ["Eins", "Zwei", "Drei", "Vier", "Fünf", "Sechs"],
+        thisIs: { name, creator in "Das ist \(name)" + (creator.map { " von \($0)" } ?? "") + "." },
+        youCanHear: "Sie können hören: ", somethingElse: "Möchten Sie noch etwas anderes hören? ",
+        whichOne: "Was möchten Sie hören?",
+        wouldYouLike: { label, again in again ? "Möchten Sie auch \(label) hören?" : "Möchten Sie \(label) hören?" },
+        thatsAll: { "Mehr weiß ich nicht über \($0)." }, everything: { "Das war alles über \($0)." },
+        okay: "Gut.", noExhibit: "Ich sehe noch kein Ausstellungsstück.",
+        noExhibitHold: "Ich sehe noch kein Ausstellungsstück. Schauen Sie direkt darauf und halten Sie kurz still.",
+        noOthers: "Ich sehe gerade keine anderen Ausstellungsstücke.", alsoHere: { "Hier ist auch: \($0)." },
+        paused: "Führung pausiert. Sagen Sie weiter, um fortzufahren.", guideOn: "Führung läuft. Schauen Sie auf ein Ausstellungsstück.",
+        nothingYet: "Ich habe noch nichts gesagt.", testVoice: "So klingt Ihr Museumsführer.",
+        help: "Wenn ich Themen anbiete, sagen Sie eine Nummer oder den Namen. Sie können auch sagen: was ist das, ja, nein, stopp, wiederholen, mehr, was noch, Pause oder weiter.",
+        questionsHint: "Sie können mir Fragen zu dem stellen, was Sie sehen. ")
+
+    static let french = GuidePhrases(
+        code: "fr", numbers: ["Un", "Deux", "Trois", "Quatre", "Cinq", "Six"],
+        thisIs: { name, creator in "Voici \(name)" + (creator.map { ", de \($0)" } ?? "") + "." },
+        youCanHear: "Vous pouvez écouter : ", somethingElse: "Voulez-vous écouter autre chose ? ",
+        whichOne: "Lequel choisissez-vous ?",
+        wouldYouLike: { label, again in again ? "Voulez-vous aussi écouter : \(label.lowercased()) ?" : "Voulez-vous écouter : \(label.lowercased()) ?" },
+        thatsAll: { "C'est tout ce que je sais sur \($0)." }, everything: { "C'est tout pour \($0)." },
+        okay: "D'accord.", noExhibit: "Je ne vois pas encore d'œuvre.",
+        noExhibitHold: "Je ne vois pas encore d'œuvre. Regardez-en une bien en face et restez immobile un instant.",
+        noOthers: "Je ne vois pas d'autres œuvres pour le moment.", alsoHere: { "Il y a aussi : \($0)." },
+        paused: "Guide en pause. Dites reprendre pour continuer.", guideOn: "Guide activé. Regardez une œuvre.",
+        nothingYet: "Je n'ai encore rien dit.", testVoice: "Voici la voix de votre guide de musée.",
+        help: "Quand je propose des sujets, dites un numéro ou le nom du sujet. Vous pouvez aussi dire : qu'est-ce que c'est, oui, non, stop, répète, plus, quoi d'autre, pause ou reprendre.",
+        questionsHint: "Vous pouvez me poser des questions sur ce que vous voyez. ")
 }

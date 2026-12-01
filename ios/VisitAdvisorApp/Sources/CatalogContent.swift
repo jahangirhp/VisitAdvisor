@@ -20,6 +20,9 @@ struct ExhibitContent: Identifiable, Sendable {
     /// Short spoken intro (~5 s) after "This is … by …"; approved text only.
     var intro: String? = nil
     var topics: [Topic] = []
+    /// Language of `intro` and `topics`: the visitor's guide language when the
+    /// museum approved a translation for this object, else English ("en").
+    var textLanguage = "en"
 }
 
 /// Offline exhibit content from the installed package's catalog.sqlite.
@@ -57,10 +60,29 @@ enum CatalogContent {
                 return ExhibitContent.Topic(key: String(cString: key), label: String(cString: label), text: String(cString: text))
             }.compactMap { $0 }
         }
+        var textLanguage = "en"
+        let wanted = NarratorSettings.languageCode
+        if wanted != "en", sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db {
+            defer { sqlite3_close(db) }
+            // Packages prepared before translations existed have no such tables.
+            let otherTopics = query(db, "SELECT key, label, text FROM exhibit_topics_i18n WHERE exhibit_id = ? AND language = '\(wanted)' ORDER BY position", id) { statement in
+                guard let key = sqlite3_column_text(statement, 0), let label = sqlite3_column_text(statement, 1),
+                      let text = sqlite3_column_text(statement, 2) else { return nil as ExhibitContent.Topic? }
+                return ExhibitContent.Topic(key: String(cString: key), label: String(cString: label), text: String(cString: text))
+            }.compactMap { $0 }
+            let otherIntro = query(db, "SELECT intro FROM exhibit_guide_i18n WHERE exhibit_id = ? AND language = '\(wanted)'", id) { statement in
+                sqlite3_column_text(statement, 0).map { String(cString: $0) }
+            }
+            if !otherIntro.isEmpty || !otherTopics.isEmpty {
+                intro = otherIntro.first ?? nil
+                topics = otherTopics
+                textLanguage = wanted
+            }
+        }
         return ExhibitContent(
             id: id, name: exhibit.name, type: exhibit.type, creator: exhibit.creator,
             year: exhibit.year, description: exhibit.description, sources: sources,
-            intro: intro, topics: topics)
+            intro: intro, topics: topics, textLanguage: textLanguage)
     }
 
     /// Label/plaque text per exhibit, read from the admin's photo (packages
@@ -234,7 +256,23 @@ enum QuestionAnswering {
         return "Simple answers on this iOS version."
     }
 
-    static let unknown = "I don't have that information."
+    static var unknown: String {
+        switch NarratorSettings.languageCode {
+        case "nl": "Die informatie heb ik niet."
+        case "de": "Diese Information habe ich nicht."
+        case "fr": "Je n'ai pas cette information."
+        default: "I don't have that information."
+        }
+    }
+
+    private static var hereIsWhatIKnow: String {
+        switch NarratorSettings.languageCode {
+        case "nl": "Dit is wat ik weet. "
+        case "de": "Das weiß ich darüber. "
+        case "fr": "Voici ce que je sais. "
+        default: "Here is what I know. "
+        }
+    }
 
     static func answer(_ question: String, about exhibit: ExhibitContent?, knowledge: VenueKnowledge) async -> String {
         #if canImport(FoundationModels)
@@ -243,7 +281,7 @@ enum QuestionAnswering {
         }
         #endif
         if let sentences = knowledge.bestSentences(for: question, in: exhibit) {
-            return "Here is what I know. " + sentences
+            return hereIsWhatIKnow + sentences
         }
         return unknown
     }
@@ -256,7 +294,7 @@ enum QuestionAnswering {
         You are the audio guide of \(knowledge.venueName). Answer the visitor's question using ONLY \
         the museum texts given to you and the searchCollection tool. Never use outside knowledge, \
         never guess. If the texts do not contain the answer, set supported to false. Answer in at \
-        most three short spoken sentences.
+        most three short spoken sentences, in \(["nl": "Dutch", "de": "German", "fr": "French"][NarratorSettings.languageCode] ?? "English").
         """
         // The object in view: its approved texts (bounded to stay well inside
         // the model's ~4,000-token window). Venue questions use the tool.

@@ -397,6 +397,19 @@ struct AdminAPI: Sendable {
         }
     }
 
+    /// AI translations of the English texts into Dutch, German and French.
+    func translate(venue: String, object: String) async throws -> ContentState {
+        try await contentRequest(contentURL(venue, object, "/translate"), method: "POST", body: [String: String](), timeout: 300)
+    }
+
+    func editTranslation(venue: String, object: String, language: String, changes: [String: Any]) async throws -> ContentState {
+        try await contentRequest(contentURL(venue, object, "/translations/\(language)"), method: "PATCH", body: changes)
+    }
+
+    func approveTranslation(venue: String, object: String, language: String) async throws -> ContentState {
+        try await contentRequest(contentURL(venue, object, "/translations/\(language)/approve"), method: "POST")
+    }
+
     /// This object's own extra topics (at most two), on top of the venue's.
     func setObjectTopics(venue: String, object: String, labels: [String]) async throws -> ContentState {
         try await contentRequest(contentURL(venue, object, "/topics"), method: "PUT", body: ["labels": labels])

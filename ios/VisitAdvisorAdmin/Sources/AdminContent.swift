@@ -112,8 +112,26 @@ struct ContentState: Decodable {
         let result: Result?
     }
 
+    /// A Dutch, German or French version of the English texts.
+    struct Translation: Decodable {
+        struct Topic: Decodable, Hashable { let key: String; let label: String; let text: String }
+        struct Texts: Decodable {
+            let summary: String?
+            let introduction: String?
+            let facts: [String]
+            let topics: [Topic]
+        }
+        /// none, unreviewed, approved or outdated (the English changed since).
+        let status: String
+        let edited: Bool
+        let content: Texts?
+    }
+    struct Language: Decodable, Hashable { let code: String; let name: String }
+
     let research: Research
     let identification: Identification?
+    let languages: [Language]
+    let translations: [String: Translation]
     let auto: Auto?
     var aiRunning: Bool { auto?.status == "running" }
     let acceptedSourceIDs: [String]
@@ -121,7 +139,7 @@ struct ContentState: Decodable {
     /// The venue's content topics, in menu order.
     let topics: [VenueTopic]
     enum CodingKeys: String, CodingKey {
-        case research, content, topics, auto, identification
+        case research, content, topics, auto, identification, languages, translations
         case acceptedSourceIDs = "accepted_source_ids"
     }
 
@@ -130,6 +148,8 @@ struct ContentState: Decodable {
         research = try container.decode(Research.self, forKey: .research)
         auto = try container.decodeIfPresent(Auto.self, forKey: .auto)
         identification = try container.decodeIfPresent(Identification.self, forKey: .identification)
+        languages = try container.decodeIfPresent([Language].self, forKey: .languages) ?? []
+        translations = try container.decodeIfPresent([String: Translation].self, forKey: .translations) ?? [:]
         acceptedSourceIDs = try container.decode([String].self, forKey: .acceptedSourceIDs)
         content = try container.decodeIfPresent(Content.self, forKey: .content)
         topics = try container.decodeIfPresent([VenueTopic].self, forKey: .topics) ?? []
@@ -310,6 +330,34 @@ struct ObjectContentSections: View {
                 Text("3 · Shown in the app, not spoken")
             } footer: {
                 Text("Visitors read these on the object's page in the app: a longer introduction and a few quick facts. The audio guide doesn't read them.")
+            }
+            if let languages = state?.languages, !languages.isEmpty {
+                Section {
+                    ForEach(languages, id: \.code) { language in
+                        NavigationLink {
+                            TranslationView(api: api, venueID: venueID, objectID: objectID,
+                                            language: language, state: $state)
+                        } label: {
+                            HStack {
+                                Text(language.name)
+                                Spacer()
+                                TranslationBadge(status: state?.translations[language.code]?.status ?? "none")
+                            }
+                        }
+                        .disabled(state?.translations[language.code]?.content == nil)
+                    }
+                    Button {
+                        run("Translating… about a minute") { try await api.translate(venue: venueID, object: objectID) }
+                    } label: {
+                        Label(languages.allSatisfy { (state?.translations[$0.code]?.status ?? "none") == "none" }
+                              ? "Translate with AI" : "Translate again", systemImage: "character.bubble")
+                    }
+                    .disabled(working != nil)
+                } header: {
+                    Text("4 · Other languages")
+                } footer: {
+                    Text("English is the default. Visitors who choose Dutch, German or French hear the approved translation; without one they hear English. Translate after the English is final: changing it makes translations outdated.")
+                }
             }
         }
     }
@@ -653,6 +701,104 @@ struct VenueTopicsView: View {
             error = nil
         } catch {
             self.error = error.localizedDescription
+        }
+    }
+}
+
+
+struct TranslationBadge: View {
+    let status: String
+    var body: some View {
+        let (text, color): (String, Color) = switch status {
+        case "approved": ("Approved", .green)
+        case "unreviewed": ("Not yet reviewed", .orange)
+        case "outdated": ("Outdated", .red)
+        default: ("Not translated", .secondary)
+        }
+        Text(text).font(.caption).foregroundStyle(color)
+    }
+}
+
+/// One language's texts: tap a part to edit it, then approve.
+struct TranslationView: View {
+    let api: AdminAPI
+    let venueID: String
+    let objectID: String
+    let language: ContentState.Language
+    @Binding var state: ContentState?
+    @State private var working: String?
+    @State private var error: String?
+
+    private var translation: ContentState.Translation? { state?.translations[language.code] }
+
+    var body: some View {
+        List {
+            if let translation {
+                Section {
+                    HStack {
+                        TranslationBadge(status: translation.status)
+                        if translation.edited { Text("· edited").font(.caption).foregroundStyle(.secondary) }
+                        Spacer()
+                        if translation.status == "unreviewed" {
+                            Button("Approve") {
+                                run("Approving…") { try await api.approveTranslation(venue: venueID, object: objectID, language: language.code) }
+                            }
+                            .buttonStyle(.borderedProminent)
+                        }
+                    }
+                    if translation.status == "outdated" {
+                        Text("The English text changed after this translation. Go back and tap Translate again.")
+                            .font(.caption).foregroundStyle(.red)
+                    }
+                    if let working { HStack { ProgressView(); Text(working).font(.caption) } }
+                    if let error { Text(error).font(.caption).foregroundStyle(.red) }
+                }
+                if let texts = translation.content {
+                    Section("Spoken") {
+                        if let summary = texts.summary { part("Intro", summary) { ["summary": $0] } }
+                        ForEach(texts.topics, id: \.key) { topic in
+                            part(topic.label, topic.text) { ["topics": [topic.key: $0]] }
+                        }
+                    }
+                    Section("Shown in the app") {
+                        if let introduction = texts.introduction { part("Introduction", introduction) { ["introduction": $0] } }
+                        ForEach(Array(texts.facts.enumerated()), id: \.offset) { index, fact in
+                            part("Fact \(index + 1)", fact) { text in
+                                var facts = texts.facts
+                                facts[index] = text
+                                return ["facts": facts]
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle(language.name)
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func part(_ title: String, _ text: String, changes: @escaping (String) -> [String: Any]) -> some View {
+        NavigationLink {
+            EditSectionView(target: .init(id: title, title: title, text: text)) { newText in
+                run("Saving…") {
+                    try await api.editTranslation(venue: venueID, object: objectID, language: language.code,
+                                                  changes: changes(newText))
+                }
+            }
+        } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(.caption.bold()).foregroundStyle(.secondary)
+                Text(text).lineLimit(2)
+            }
+        }
+    }
+
+    private func run(_ message: String, _ action: @escaping () async throws -> ContentState) {
+        working = message
+        error = nil
+        Task {
+            do { state = try await action() } catch { self.error = error.localizedDescription }
+            working = nil
         }
     }
 }
