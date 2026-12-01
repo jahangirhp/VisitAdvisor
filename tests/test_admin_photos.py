@@ -28,6 +28,7 @@ from app.modules.admin.service import PhotoService
 from app.modules.live_camera.pipeline import view_coverage
 from app.modules.recognition.images import MAX_REQUEST_BYTES, prepare_image
 from app.modules.visual.features import VisualFailure
+from app.modules.visual.references import MAX_VIEWS
 from app.modules.visual.repository import evidence_hash
 
 LOCATION, OBJECT, SOURCE = [str(ObjectId()) for _ in range(3)]
@@ -375,7 +376,7 @@ def test_preparation_failure_leaves_old_set_and_upload_intact(setup):
     assert len(db["admin_reference_photos"].rows) == 1
 
 
-def test_existing_four_views_block_upload_and_prepared_upload_not_pending(setup):
+def test_existing_full_views_block_upload_and_prepared_upload_not_pending(setup):
     client, service, db, obj, source = setup
     image = jpeg()
     clean = prepare_image(image, "image/jpeg")
@@ -390,7 +391,7 @@ def test_existing_four_views_block_upload_and_prepared_upload_not_pending(setup)
                     "normalized_image_hash": hashlib.sha256(clean).hexdigest(),
                 }
             ]
-            + [{"image_hash": str(i)} for i in range(3)],
+            + [{"image_hash": str(i)} for i in range(MAX_VIEWS - 1)],
         }
     )
     assert upload(client, jpeg("blue")).status_code == 409

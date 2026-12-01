@@ -23,6 +23,7 @@ from app.modules.visual.features import (
     geometric_score,
     verified_similarity,
 )
+from app.modules.visual.references import MAX_VIEWS
 
 MAX_CAMERA_OBJECTS = 500
 
@@ -97,7 +98,7 @@ class CameraRecognizer:
                 obj["location_id"] != self.catalog["location"]["id"]
                 or obj["id"] in ids
                 or not obj["sources"]
-                or not 1 <= len(obj["views"]) <= 4
+                or not 1 <= len(obj["views"]) <= MAX_VIEWS
             ):
                 raise ValueError("Invalid camera object")
             ids.add(obj["id"])

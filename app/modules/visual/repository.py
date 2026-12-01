@@ -16,6 +16,7 @@ from app.modules.visual.features import (
     VisualFailure,
     digest,
 )
+from app.modules.visual.references import MAX_VIEWS
 
 INDEX_NAME = "visitadvisor_visual_v1"
 MAX_OBJECTS = 500
@@ -562,7 +563,7 @@ class VisualRepository:
             raise VisualFailure("VISUAL_REFERENCE_SET_CHANGED")
         try:
             for record in loaded:
-                if not 1 <= len(record["views"]) <= 4:
+                if not 1 <= len(record["views"]) <= MAX_VIEWS:
                     raise ValueError("Invalid view count")
                 for view in record["views"]:
                     local = view["derived"]["local"]

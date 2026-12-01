@@ -332,13 +332,13 @@ class PhotoService:
             )
         if details["prepared"] + details["pending"] >= MAX_VIEWS:
             raise ApplicationError(
-                "PHOTO_LIMIT", "The pilot supports four views per object.", 409
+                "PHOTO_LIMIT", f"An object keeps at most {MAX_VIEWS} photos.", 409
             )
         used = {p["slot"] for p in details["photos"]}
         slot = next((i for i in range(MAX_VIEWS) if i not in used), None)
         if slot is None:
             raise ApplicationError(
-                "PHOTO_LIMIT", "Four uploads already exist for this object.", 409
+                "PHOTO_LIMIT", f"{MAX_VIEWS} photos already exist for this object.", 409
             )
         try:
             result = await self.photos.insert_one(
@@ -493,7 +493,9 @@ class PhotoService:
                 )
             if existing_index is None and len(views) >= MAX_VIEWS:
                 raise ApplicationError(
-                    "PHOTO_LIMIT", "Publishing would exceed four reference views.", 409
+                    "PHOTO_LIMIT",
+                    f"Publishing would exceed {MAX_VIEWS} reference views.",
+                    409,
                 )
             capture_metadata = photo.get("capture_metadata")
             reference: dict[str, Any] = {

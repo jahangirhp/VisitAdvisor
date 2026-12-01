@@ -9,7 +9,8 @@ import Vision
 
 /// Angles the guided capture asks for (server `requested_view` values).
 /// Reference photos the server accepts per object (MAX_VIEWS on the server).
-let maxPhotos = 4
+/// Guided capture takes 3–4; a staff test walk can add extra views up to this.
+let maxPhotos = 8
 
 enum CaptureAngle: String, CaseIterable, Identifiable, Codable {
     case front, left, right, back

@@ -20,7 +20,7 @@ HOSTS = {
     "thumb.wikimedia.org",
 }
 MAX_REQUESTS = 32
-MAX_VIEWS = 4
+MAX_VIEWS = 8  # 3-4 guided photos plus extra views added on a staff test walk
 USER_AGENT = "VisitAdvisor/0.1 (bounded visual reference preparation; Python httpx)"
 
 

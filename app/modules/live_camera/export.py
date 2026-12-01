@@ -22,6 +22,7 @@ from app.modules.visual.features import (
     VisualFailure,
     unit_vector,
 )
+from app.modules.visual.references import MAX_VIEWS
 from app.modules.visual.repository import VisualRepository, evidence_hash
 
 
@@ -53,7 +54,7 @@ def catalog_object(
         or {str(s["_id"]) for s in sources} != set(obj.get("source_ids", []))
         or any(s["location_id"] != obj["location_id"] for s in sources)
         or record["evidence_hash"] != evidence_hash(obj, sources)
-        or not 1 <= len(record["views"]) <= 4
+        or not 1 <= len(record["views"]) <= MAX_VIEWS
     ):
         raise VisualFailure("CAMERA_REFERENCE_NOT_CURRENT")
     views = []

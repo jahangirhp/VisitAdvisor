@@ -10,6 +10,9 @@ struct CaptureView: View {
     let sourceID: String?
     /// Photos the object already has (saved or waiting); counts toward `maxPhotos`.
     var existing = 0
+    /// One extra view from a staff test walk (where recognition was unsure),
+    /// on top of the guided angles.
+    var extra = false
     let onFinish: () -> Void
 
     @State private var camera = AdminCamera()
@@ -24,7 +27,11 @@ struct CaptureView: View {
 
     private var profile: String { captureProfile(objectType) }
     private var free: Int { max(0, maxPhotos - existing) }
-    private var views: [CaptureAngle] { Array(CaptureAngle.plan(planar: profile != "multiview").prefix(free)) }
+    @State private var extraAngle: CaptureAngle = .front
+    private var views: [CaptureAngle] {
+        if extra { return free > 0 ? [extraAngle] : [] }
+        return Array(CaptureAngle.plan(planar: profile != "multiview").prefix(free))
+    }
     private var current: CaptureAngle? { index < views.count ? views[index] : nil }
 
     var body: some View {
@@ -73,6 +80,15 @@ struct CaptureView: View {
             } else if free == 0 {
                 Text("This object already has \(maxPhotos) photos").font(.headline)
                 Text("That is the most the server keeps. Delete a weaker photo on the object page to replace it.").font(.caption)
+            } else if extra, current != nil {
+                Text("Extra view").font(.headline)
+                Picker("Taken from", selection: $extraAngle) {
+                    ForEach(CaptureAngle.allCases) { Text($0.label).tag($0) }
+                }
+                .pickerStyle(.menu)
+                .tint(.white)
+                Text("Stand exactly where recognition was wrong or unsure, in the usual light, and take one photo.")
+                    .font(.caption).multilineTextAlignment(.center)
             } else if let current {
                 Text("Photo \(index + 1) of \(views.count): \(current.label)").font(.headline)
                 Text("Stand where visitors stand. Object fills about half to two-thirds of the screen, in its usual light.")

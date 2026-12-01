@@ -94,6 +94,9 @@ struct ScoreTestView: View {
     let venue: AdminVenue
     let focusObjectID: String?
     @StateObject private var model: ScoreTestModel
+    @State private var choosing = false
+    @State private var adding: AdminObjectDetail?
+    @State private var addError: String?
 
     init(api: AdminAPI, venue: AdminVenue, focusObjectID: String?) {
         self.api = api
@@ -124,6 +127,25 @@ struct ScoreTestView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task { await model.start() }
         .onDisappear { model.stop() }
+        .sheet(isPresented: $choosing) {
+            ObjectChooser(objects: model.catalog?.objects ?? [], suggested: model.candidates.map(\.id)) { id in
+                choosing = false
+                Task {
+                    do {
+                        let detail = try await api.detail(venue: venue.id, object: id)
+                        model.stop()  // one camera at a time
+                        adding = detail
+                    } catch { addError = error.localizedDescription }
+                }
+            }
+        }
+        .fullScreenCover(item: $adding, onDismiss: { Task { await model.start() } }) { detail in
+            NavigationStack {
+                CaptureView(api: api, venue: venue, objectID: detail.id, objectType: detail.type,
+                            sourceID: detail.sources.last?.id, existing: detail.prepared + detail.pending,
+                            extra: true) { adding = nil }
+            }
+        }
     }
 
     private var results: some View {
@@ -141,6 +163,14 @@ struct ScoreTestView: View {
                 Label(verdict.text, systemImage: verdict.good ? "checkmark.circle.fill" : "xmark.circle")
                     .foregroundStyle(verdict.good ? .green : .orange).font(.subheadline.bold())
             }
+            Button {
+                choosing = true
+            } label: {
+                Label("Wrong or unsure? Add this view to the right object", systemImage: "plus.viewfinder")
+                    .font(.subheadline)
+            }
+            .disabled(model.catalog == nil)
+            if let addError { Text(addError).font(.caption).foregroundStyle(.red) }
             if let ms = model.inferenceMs {
                 Text("Server pipeline, \(Int(ms)) ms").font(.caption2).foregroundStyle(.secondary)
             }
@@ -175,6 +205,42 @@ struct ScoreBar: View {
                 }
             }
             .frame(height: 8)
+        }
+    }
+}
+
+
+extension AdminObjectDetail: Identifiable {}
+
+/// Pick the object that was really in view; the current candidates first.
+struct ObjectChooser: View {
+    let objects: [LiveCatalog.Object]
+    let suggested: [String]
+    let choose: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var search = ""
+
+    private var ordered: [LiveCatalog.Object] {
+        let rank = Dictionary(uniqueKeysWithValues: suggested.enumerated().map { ($1, $0) })
+        return objects
+            .filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) }
+            .sorted { (rank[$0.id] ?? Int.max, $0.name) < (rank[$1.id] ?? Int.max, $1.name) }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List(ordered, id: \.id) { object in
+                Button { choose(object.id) } label: {
+                    VStack(alignment: .leading) {
+                        Text(object.name).foregroundStyle(.primary)
+                        Text(object.type.capitalized).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .searchable(text: $search, prompt: "Object name")
+            .navigationTitle("Which object is it?")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
         }
     }
 }
