@@ -175,6 +175,8 @@ struct ObjectContentSections: View {
     @Binding var state: ContentState?
     @State private var working: String?
     @State private var error: String?
+    @State private var translateError: String?
+    @AppStorage("admin.translateOnApprove") private var translateOnApprove = true
 
     struct EditTarget: Identifiable {
         let id: String  // section key, or "fact-N"
@@ -276,7 +278,22 @@ struct ObjectContentSections: View {
                     Spacer()
                     if !content.approved {
                         Button("Approve") {
-                            run("Approving…") { try await api.approveContent(venue: venueID, object: objectID) }
+                            if translateOnApprove {
+                                // Approve the English, then translate and approve the other
+                                // languages in one go (about a minute).
+                                translateError = nil
+                                run("Approving and translating… about a minute") {
+                                    let approved = try await api.approveContent(venue: venueID, object: objectID)
+                                    do {
+                                        return try await api.translate(venue: venueID, object: objectID, approve: true)
+                                    } catch {
+                                        translateError = "English approved, but translating failed: \(error.localizedDescription)"
+                                        return approved
+                                    }
+                                }
+                            } else {
+                                run("Approving…") { try await api.approveContent(venue: venueID, object: objectID) }
+                            }
                         }
                         .buttonStyle(.borderedProminent)
                     }
@@ -346,6 +363,8 @@ struct ObjectContentSections: View {
                         }
                         .disabled(state?.translations[language.code]?.content == nil)
                     }
+                    Toggle("Translate and approve with the English", isOn: $translateOnApprove)
+                    if let translateError { Text(translateError).font(.caption).foregroundStyle(.red) }
                     Button {
                         run("Translating… about a minute") { try await api.translate(venue: venueID, object: objectID) }
                     } label: {
@@ -356,7 +375,7 @@ struct ObjectContentSections: View {
                 } header: {
                     Text("4 · Other languages")
                 } footer: {
-                    Text("English is the default. Visitors who choose Dutch, German or French hear the approved translation; without one they hear English. Translate after the English is final: changing it makes translations outdated.")
+                    Text("English is the default. With the switch on, approving the English also translates it with AI and approves Dutch, German and French in one go; you can still open a language to correct it. Visitors who choose a language without an approved translation hear English.")
                 }
             }
         }

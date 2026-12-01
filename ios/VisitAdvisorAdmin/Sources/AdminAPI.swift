@@ -398,8 +398,8 @@ struct AdminAPI: Sendable {
     }
 
     /// AI translations of the English texts into Dutch, German and French.
-    func translate(venue: String, object: String) async throws -> ContentState {
-        try await contentRequest(contentURL(venue, object, "/translate"), method: "POST", body: [String: String](), timeout: 300)
+    func translate(venue: String, object: String, approve: Bool = false) async throws -> ContentState {
+        try await contentRequest(contentURL(venue, object, "/translate"), method: "POST", body: ["approve": approve], timeout: 300)
     }
 
     func editTranslation(venue: String, object: String, language: String, changes: [String: Any]) async throws -> ContentState {

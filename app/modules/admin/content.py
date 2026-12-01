@@ -136,9 +136,11 @@ class ContentService:
         object_id: str,
         ai: "JsonAI",
         languages: list[str] | None = None,
+        approve: bool = False,
     ) -> dict[str, Any]:
         """AI translations of the English texts, one language at a time. Each
-        needs its own review and approval before visitors hear it."""
+        needs its own review and approval before visitors hear it, unless staff
+        chose to approve them together with the (approved) English text."""
         obj = await self._object(location_id, object_id)
         topics = all_topics(await venue_topics(self.db, location_id), obj)
         source = english_source(obj.get("prepared_content"), topics)
@@ -147,6 +149,12 @@ class ContentService:
                 "CONTENT_NOT_PREPARED", "Write the English content first.", 409
             )
         digest = source_hash(source)
+        if approve and (obj.get("prepared_content") or {}).get("review_status") != (
+            "approved"
+        ):
+            raise ApplicationError(
+                "CONTENT_NOT_APPROVED", "Approve the English text first.", 409
+            )
         failures: list[str] = []
         done = 0
         for code in languages or list(LANGUAGES):
@@ -159,9 +167,11 @@ class ContentService:
                 if str(failure) in ("PROVIDER_ACCESS_DENIED",):
                     break
                 continue
-            await self._set_translation(
-                obj["_id"], code, new_record(content, digest, ai.model)
-            )
+            record = new_record(content, digest, ai.model)
+            if approve:
+                record["review_status"] = "approved"
+                record["approved_with_english"] = True
+            await self._set_translation(obj["_id"], code, record)
             done += 1
         if not done:
             raise ApplicationError(

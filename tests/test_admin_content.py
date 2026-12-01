@@ -611,3 +611,17 @@ def test_translations_need_their_own_approval(content):
         client.post(CONTENT + "/translations/nl/approve", headers=HEADERS).status_code
         == 409
     )
+
+
+def test_translate_and_approve_together(content):
+    client, _, _ = content
+    client.post(CONTENT + "/auto", headers=HEADERS)
+    response = client.post(
+        CONTENT + "/translate", headers=HEADERS, json={"approve": True}
+    )
+    assert response.json()["error"]["code"] == "CONTENT_NOT_APPROVED"
+    client.post(CONTENT + "/approve", headers=HEADERS)
+    state = client.post(
+        CONTENT + "/translate", headers=HEADERS, json={"approve": True}
+    ).json()
+    assert {t["status"] for t in state["translations"].values()} == {"approved"}

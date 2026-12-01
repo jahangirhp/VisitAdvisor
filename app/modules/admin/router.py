@@ -806,6 +806,8 @@ class TranslateRequest(BaseModel):
     languages: list[Literal["nl", "de", "fr"]] | None = Field(
         default=None, max_length=3
     )
+    # Approve the translations straight away (the English must be approved).
+    approve: bool = False
 
 
 @router.post(ContentPath + "/translate")
@@ -823,6 +825,7 @@ async def translate_content(
             validate_id(object_id),
             ai.assist,
             list(body.languages) if body and body.languages else None,
+            approve=bool(body and body.approve),
         )
 
 
