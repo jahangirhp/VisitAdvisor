@@ -1,5 +1,6 @@
 import CoreML
 import Foundation
+import Vision
 import VisitAdvisorKit
 
 /// Developer compute profiles; `.all` is the production candidate.
@@ -274,5 +275,81 @@ actor RecognitionEngine {
     private func distanceToCentre(_ box: NormalizedBox) -> Float {
         let x = (box.x0 + box.x1) / 2 - 0.5, y = (box.y0 + box.y1) / 2 - 0.5
         return (x * x + y * y).squareRoot()
+    }
+}
+
+
+// MARK: - Reading labels (offline)
+
+/// Reads labels and plaques in camera frames with Apple Vision (on device) and
+/// matches the words to the venue's objects: name, maker and the label text
+/// read from the admin's photo. Used when the image match is unsure.
+final class LabelReader: @unchecked Sendable {  // immutable after init
+    private struct Entry {
+        let id: String
+        let name: Set<String>
+        let maker: Set<String>
+        let label: Set<String>
+    }
+
+    private let entries: [Entry]
+    private static let ignored: Set<String> = [
+        "the", "and", "with", "from", "for", "van", "von", "der", "den", "het", "een", "des", "les",
+        "une", "und", "die", "das", "museum", "collection", "collectie", "oil", "canvas", "panel",
+        "paper", "olieverf", "doek", "loan", "bruikleen", "inv", "gift", "schenking",
+    ]
+
+    init(package: VenuePackage) {
+        let labels = CatalogContent.labels(in: package)
+        entries = package.index.exhibits.values.map { exhibit in
+            Entry(id: exhibit.id, name: Self.words(exhibit.name), maker: Self.words(exhibit.creator ?? ""),
+                  label: Self.words(labels[exhibit.id] ?? ""))
+        }
+    }
+
+    var isUseful: Bool { entries.contains { !$0.name.isEmpty || !$0.label.isEmpty } }
+
+    /// Lowercased words without accents, at least 3 letters, minus filler words.
+    static func words(_ text: String) -> Set<String> {
+        let folded = text.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil).lowercased()
+        let parts = folded.components(separatedBy: CharacterSet.alphanumerics.inverted)
+        return Set(parts.filter { $0.count >= 3 && !ignored.contains($0) && !$0.allSatisfy(\.isNumber) })
+    }
+
+    /// Words of all text Vision finds in the image (accurate mode, no autocorrect
+    /// so names stay as written).
+    func read(_ image: RGBImage) -> Set<String> {
+        guard let cgImage = ObjectRegions.cgImage(image) else { return [] }
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.usesLanguageCorrection = false
+        request.recognitionLanguages = ["en-US", "nl-NL", "de-DE", "fr-FR"]
+        request.minimumTextHeight = 0.015
+        do { try VNImageRequestHandler(cgImage: cgImage, options: [:]).perform([request]) } catch { return [] }
+        let text = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+        return Self.words(text)
+    }
+
+    /// The one object the visible words clearly point to, or nil. Needs most of
+    /// the name (at least two words, or one long word), or the name plus the
+    /// maker, or four words of its label; a tie between objects gives nil.
+    func match(_ seen: Set<String>) -> String? {
+        guard !seen.isEmpty else { return nil }
+        var scored: [(id: String, score: Double)] = []
+        for entry in entries {
+            let nameHits = entry.name.intersection(seen)
+            let makerHits = entry.maker.intersection(seen).count
+            let labelHits = entry.label.intersection(seen).count
+            let coverage = entry.name.isEmpty ? 0 : Double(nameHits.count) / Double(entry.name.count)
+            let byName = coverage >= 0.6 && (nameHits.count >= 2 || nameHits.contains { $0.count >= 6 })
+            let byNameAndMaker = !nameHits.isEmpty && makerHits >= 1
+            let byLabel = labelHits >= 4
+            guard byName || byNameAndMaker || byLabel else { continue }
+            scored.append((entry.id, coverage * 2 + Double(makerHits) * 0.5 + Double(labelHits) * 0.25))
+        }
+        let ranked = scored.sorted { $0.score > $1.score }
+        guard let best = ranked.first else { return nil }
+        if ranked.count > 1, ranked[1].score >= best.score - 0.25 { return nil }
+        return best.id
     }
 }

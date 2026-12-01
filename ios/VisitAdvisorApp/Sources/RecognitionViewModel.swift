@@ -36,6 +36,12 @@ final class RecognitionViewModel: ObservableObject {
         return camera
     }
     private var engine: RecognitionEngine?
+    /// Reads labels when the image match is unsure (offline, about once a second).
+    private var labels: LabelReader?
+    private var lastLabelRead: Double = 0
+    private var labelHit: (id: String, at: Double)?
+    /// An object confirmed by its label; held like a visual match.
+    private var labelMatch: (id: String, at: Double)?
     private var package: VenuePackage?
     private var stability: Stability?
     private var generation = 0
@@ -116,6 +122,8 @@ final class RecognitionViewModel: ObservableObject {
             guard context.generation == generation else { return }
             self.engine = engine
             self.package = package
+            let reader = LabelReader(package: package)
+            labels = reader.isUseful ? reader : nil
             stability = Stability(policy: package.policy)
             state = .ready
             let frames = source.frames()
@@ -127,6 +135,7 @@ final class RecognitionViewModel: ObservableObject {
                         let result = try await engine.recognize(
                             frame: frame.image, zooms: frame.zooms, frameID: frame.id, captureTime: frame.captureTime)
                         self?.apply(result)
+                        await self?.readLabel(frame, after: result)
                     } catch {
                         self?.interrupt(error.localizedDescription)
                     }
@@ -147,12 +156,40 @@ final class RecognitionViewModel: ObservableObject {
         generation += 1  // any in-flight result is now stale
         engine = nil
         stability?.reset()
+        labelMatch = nil
+        labelHit = nil
         if case .interrupted = state {} else { state = package == nil ? .packageUnavailable : .ready }
     }
 
     private func interrupt(_ message: String) {
         state = .interrupted(message)
         scheduleRecovery()
+    }
+
+    /// When the image match is unsure, read any label in view (on device) and
+    /// see whether it names one object. One read is enough if that object is
+    /// also among the image candidates; otherwise two reads must agree.
+    private func readLabel(_ frame: CameraFrame, after result: FrameResult) async {
+        guard let labels, result.context.generation == generation, result.decision != .candidate else { return }
+        let now = ProcessInfo.processInfo.systemUptime * 1000
+        guard now - lastLabelRead >= 1000 else { return }
+        lastLabelRead = now
+        // The tightest glasses zoom shows small label text best.
+        let image = frame.zooms.last?.image ?? frame.image
+        let found = await Task.detached(priority: .userInitiated) { labels.match(labels.read(image)) }.value
+        guard result.context.generation == generation, let id = found else { return }
+        let inCandidates = result.candidates.contains { $0.exhibitID == id }
+        if inCandidates || (labelHit?.id == id && now - (labelHit?.at ?? 0) <= 4000) {
+            labelMatch = (id, now)
+            labelHit = nil
+            state = .confirmed(id)
+            if id != announcedID, let content = content(for: id) {
+                announcedID = id
+                onNewExhibit?(content)
+            }
+        } else {
+            labelHit = (id, now)
+        }
     }
 
     private func apply(_ result: FrameResult) {
@@ -163,7 +200,12 @@ final class RecognitionViewModel: ObservableObject {
         let now = ProcessInfo.processInfo.systemUptime * 1000
         let stable = stability.observe(result.candidates, now: now)
         self.stability = stability
-        if let stable {
+        if let match = labelMatch, stable != nil && stable != match.id || now - match.at > 4000 {
+            labelMatch = nil  // the image now shows something else, or the label is out of view
+        }
+        if stable == nil, let match = labelMatch {
+            state = .confirmed(match.id)
+        } else if let stable {
             // Uncalibrated packages never allow automatic confirmation.
             state = result.decision == .candidate && package?.policy.calibrated == true
                 ? .confirmed(stable) : .tentative(stable)

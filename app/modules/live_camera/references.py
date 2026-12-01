@@ -89,6 +89,7 @@ class AtlasCameraReferences:
         self.recognizer: CameraRecognizer | None = None
         self.disabled_images: list[str] = []
         self.guide: dict[str, dict[str, Any]] = {}
+        self.labels: dict[str, str] = {}
         self.session: Any = None
 
     async def snapshot(self) -> tuple[str, dict[str, Any], list[dict[str, Any]]]:
@@ -136,6 +137,7 @@ class AtlasCameraReferences:
                         "recognition_disabled",
                         "prepared_content",
                         "object_topics",
+                        "content_identification",
                     )
                 },
             )
@@ -145,6 +147,16 @@ class AtlasCameraReferences:
         # out of the reference signature (calibration binding) but part of the
         # package version, so approving or editing text refreshes phones.
         topics = await venue_topics(self.db, str(self.location_id))
+        # Label/plaque text read from the admin's photo: helps the visitor app
+        # recognise an object from its label when the image match is unsure.
+        self.labels = {}
+        for item in objects:
+            seen = item.pop("content_identification", None) or {}
+            text = (
+                (seen.get("result") or {}) if seen.get("status") == "done" else {}
+            ).get("label_text")
+            if isinstance(text, str) and text.strip():
+                self.labels[str(item["_id"])] = text.strip()[:800]
         self.guide = {}
         for item in objects:
             guide = guide_content(
@@ -275,6 +287,7 @@ class AtlasCameraReferences:
                     else {}
                 ),
                 **({"guide": self.guide} if self.guide else {}),
+                **({"labels": self.labels} if self.labels else {}),
             }
         )
         return version, {"id": self.location_id, "name": location["name"]}, rows
@@ -371,6 +384,8 @@ class AtlasCameraReferences:
                 view["image_hash"] = original.get("image_hash")
             if obj["id"] in self.guide:
                 obj["guide"] = self.guide[obj["id"]]
+            if obj["id"] in self.labels:
+                obj["label_text"] = self.labels[obj["id"]]
             if self.adaptive:
                 obj["recognition_profile"] = profile(obj.get("type", "other"))
                 obj["reference_view_coverage"] = view_coverage(obj)

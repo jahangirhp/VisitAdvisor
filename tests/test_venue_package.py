@@ -351,3 +351,14 @@ def test_package_carries_approved_guide_text(tmp_path):
     assert db.execute(
         "SELECT position, key, label FROM exhibit_topics ORDER BY position"
     ).fetchall() == [(0, "history", "History"), (1, "story", "Story")]
+
+
+def test_package_carries_label_text(tmp_path):
+    source = catalog()
+    exhibit = source["objects"][0]
+    exhibit["label_text"] = "Santa train, Nuremberg, c. 1925"
+    build_package(source, tmp_path / "pkg")
+    db = sqlite3.connect(tmp_path / "pkg" / "catalog.sqlite")
+    assert db.execute("SELECT exhibit_id, text FROM exhibit_labels").fetchall() == [
+        (exhibit["id"], "Santa train, Nuremberg, c. 1925")
+    ]

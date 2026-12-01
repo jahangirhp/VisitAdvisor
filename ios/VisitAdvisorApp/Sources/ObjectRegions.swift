@@ -40,7 +40,7 @@ enum ObjectRegions {
         return box.isValid ? box : nil
     }
 
-    private static func cgImage(_ frame: RGBImage) -> CGImage? {
+    static func cgImage(_ frame: RGBImage) -> CGImage? {
         guard let provider = CGDataProvider(data: Data(frame.pixels) as CFData) else { return nil }
         return CGImage(width: frame.width, height: frame.height, bitsPerComponent: 8, bitsPerPixel: 24,
                        bytesPerRow: frame.width * 3, space: CGColorSpaceCreateDeviceRGB(),

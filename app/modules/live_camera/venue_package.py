@@ -181,6 +181,10 @@ def _write_sqlite(
                 exhibit_id TEXT PRIMARY KEY REFERENCES exhibits(id),
                 intro TEXT
             );
+            CREATE TABLE exhibit_labels (
+                exhibit_id TEXT PRIMARY KEY REFERENCES exhibits(id),
+                text TEXT NOT NULL
+            );
             CREATE TABLE exhibit_topics (
                 exhibit_id TEXT NOT NULL REFERENCES exhibits(id),
                 position INTEGER NOT NULL,
@@ -234,6 +238,11 @@ def _write_sqlite(
                     for i, s in enumerate(obj["sources"])
                 ],
             )
+            if obj.get("label_text"):
+                connection.execute(
+                    "INSERT INTO exhibit_labels VALUES (?, ?)",
+                    (obj["id"], obj["label_text"]),
+                )
             guide = obj.get("guide")
             if guide:
                 # Approved audio-guide text: short intro and topic menu.
