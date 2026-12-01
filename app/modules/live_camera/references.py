@@ -15,6 +15,7 @@ from starlette.concurrency import run_in_threadpool
 from app.core.config import Settings
 from app.modules.admin.reference_focus import FOCUS_VERSION
 from app.modules.knowledge.topics import all_topics, guide_content, venue_topics
+from app.modules.knowledge.translate import guide_translations
 from app.modules.live_camera.export import catalog_object
 from app.modules.live_camera.geometry import requires_geometry, validate_local
 from app.modules.live_camera.inference import (
@@ -138,6 +139,7 @@ class AtlasCameraReferences:
                         "prepared_content",
                         "object_topics",
                         "content_identification",
+                        "translations",
                     )
                 },
             )
@@ -159,10 +161,17 @@ class AtlasCameraReferences:
                 self.labels[str(item["_id"])] = text.strip()[:800]
         self.guide = {}
         for item in objects:
-            guide = guide_content(
-                item.pop("prepared_content", None),
-                all_topics(topics, {"object_topics": item.pop("object_topics", None)}),
-            )
+            prepared = item.pop("prepared_content", None)
+            own = all_topics(topics, {"object_topics": item.pop("object_topics", None)})
+            translations = item.pop("translations", None)
+            guide = guide_content(prepared, own)
+            if guide:
+                # Approved Dutch/German/French versions; English is the default.
+                other = guide_translations(
+                    {"prepared_content": prepared, "translations": translations}, own
+                )
+                if other:
+                    guide["translations"] = other
             if guide:
                 self.guide[str(item["_id"])] = guide
         if self.discover_objects:

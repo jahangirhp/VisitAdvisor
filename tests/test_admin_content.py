@@ -40,6 +40,35 @@ def openai_handler(calls):
         body = json.loads(request.content)
         calls.append(body)
         name = ((body.get("text") or {}).get("format") or {}).get("name")
+        if name == "translation":
+            source = json.loads(body["input"][0]["content"][0]["text"])
+            answer = {
+                "summary": source["summary"] and "NL " + source["summary"],
+                "introduction": source["introduction"]
+                and "NL " + source["introduction"],
+                "facts": ["NL " + f for f in source["facts"]],
+                "topics": [
+                    {
+                        "key": t["key"],
+                        "label": "NL " + t["label"],
+                        "text": "NL " + t["text"],
+                    }
+                    for t in source["topics"]
+                ],
+            }
+            return httpx.Response(
+                200,
+                json={
+                    "output": [
+                        {
+                            "type": "message",
+                            "content": [
+                                {"type": "output_text", "text": json.dumps(answer)}
+                            ],
+                        }
+                    ]
+                },
+            )
         if name in ASSIST_ANSWERS:
             return httpx.Response(
                 200,
@@ -542,3 +571,43 @@ def test_package_guide_includes_object_topics():
     assert [t.key for t in topics][-1] == "how_it_works"
     assert all_topics(DEFAULT_TOPICS, {})[-1].key == "story"
     assert guide_content(prepared, topics) is None  # not approved: nothing
+
+
+def test_translations_need_their_own_approval(content):
+    from app.modules.knowledge.topics import DEFAULT_TOPICS, all_topics
+    from app.modules.knowledge.translate import guide_translations
+
+    client, db, _ = content
+    assert client.post(CONTENT + "/translate", headers=HEADERS).status_code == 409
+    client.post(CONTENT + "/auto", headers=HEADERS)
+    state = client.post(CONTENT + "/translate", headers=HEADERS).json()
+    assert [lang["code"] for lang in state["languages"]] == ["nl", "de", "fr"]
+    nl = state["translations"]["nl"]
+    assert nl["status"] == "unreviewed"
+    assert nl["content"]["topics"][0]["label"].startswith("NL ")
+    obj = db["objects"].rows[0]
+    topics = all_topics(DEFAULT_TOPICS, obj)
+    client.post(CONTENT + "/approve", headers=HEADERS)
+    assert guide_translations(db["objects"].rows[0], topics) == {}  # not approved yet
+
+    state = client.post(CONTENT + "/translations/nl/approve", headers=HEADERS).json()
+    assert state["translations"]["nl"]["status"] == "approved"
+    found = guide_translations(db["objects"].rows[0], topics)
+    assert list(found) == ["nl"] and found["nl"]["intro"].startswith("NL ")
+
+    # Editing a translation needs approval again.
+    edited = client.patch(
+        CONTENT + "/translations/nl", headers=HEADERS, json={"summary": "Een trein."}
+    ).json()
+    assert edited["translations"]["nl"]["status"] == "unreviewed"
+    client.post(CONTENT + "/translations/nl/approve", headers=HEADERS)
+
+    # Changing the English text makes every translation outdated.
+    state = client.patch(
+        CONTENT, headers=HEADERS, json={"summary": "The Santa Train, a tin toy."}
+    ).json()
+    assert {s["status"] for s in state["translations"].values()} == {"outdated"}
+    assert (
+        client.post(CONTENT + "/translations/nl/approve", headers=HEADERS).status_code
+        == 409
+    )

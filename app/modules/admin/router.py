@@ -801,6 +801,67 @@ async def set_object_topics(
     )
 
 
+class TranslateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    languages: list[Literal["nl", "de", "fr"]] | None = Field(
+        default=None, max_length=3
+    )
+
+
+@router.post(ContentPath + "/translate")
+async def translate_content(
+    location_id: str,
+    object_id: str,
+    request: Request,
+    database: Database,
+    body: TranslateRequest | None = None,
+) -> dict[str, Any]:
+    """AI translations of the English texts (Dutch, German, French)."""
+    async with content_ai(request) as ai:
+        return await ContentService(database).translate(
+            validate_id(location_id),
+            validate_id(object_id),
+            ai.assist,
+            list(body.languages) if body and body.languages else None,
+        )
+
+
+class TranslationEdit(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    summary: NonBlank | None = Field(default=None, max_length=600)
+    introduction: NonBlank | None = Field(default=None, max_length=2400)
+    topics: dict[str, NonBlank] | None = Field(default=None, max_length=8)
+    facts: list[NonBlank] | None = Field(default=None, max_length=5)
+
+
+@router.patch(ContentPath + "/translations/{language}")
+async def edit_translation(
+    location_id: str,
+    object_id: str,
+    language: Literal["nl", "de", "fr"],
+    edit: TranslationEdit,
+    database: Database,
+) -> dict[str, Any]:
+    changes = {field: getattr(edit, field) for field in edit.model_fields_set}
+    if any(value is None for value in changes.values()):
+        raise ApplicationError("REVIEW_REQUIRED", "Sections cannot be empty.", 422)
+    return await ContentService(database).edit_translation(
+        validate_id(location_id), validate_id(object_id), language, changes
+    )
+
+
+@router.post(ContentPath + "/translations/{language}/approve")
+async def approve_translation(
+    location_id: str,
+    object_id: str,
+    language: Literal["nl", "de", "fr"],
+    database: Database,
+) -> dict[str, Any]:
+    return await ContentService(database).approve_translation(
+        validate_id(location_id), validate_id(object_id), language
+    )
+
+
 @router.patch(ContentPath)
 async def edit_content(
     location_id: str, object_id: str, edit: ContentEdit, database: Database

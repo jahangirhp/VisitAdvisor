@@ -27,6 +27,14 @@ from app.modules.knowledge.topics import (
     topic_key,
     venue_topics,
 )
+from app.modules.knowledge.translate import (
+    LANGUAGES,
+    english_source,
+    new_record,
+    source_hash,
+    status,
+)
+from app.modules.knowledge.translate import translate as translate_text
 
 if TYPE_CHECKING:
     from app.modules.knowledge.assist import JsonAI
@@ -101,7 +109,145 @@ class ContentService:
             },
             "accepted_source_ids": obj.get("content_source_ids", []),
             "content": content,
+            "languages": [
+                {"code": code, "name": name} for code, name in LANGUAGES.items()
+            ],
+            "translations": self._translation_state(obj, topics),
         }
+
+    def _translation_state(
+        self, obj: dict[str, Any], topics: list[ContentTopic]
+    ) -> dict[str, Any]:
+        source = english_source(obj.get("prepared_content"), topics)
+        digest = source_hash(source) if source else None
+        states: dict[str, Any] = {}
+        for code in LANGUAGES:
+            record = (obj.get("translations") or {}).get(code)
+            states[code] = {
+                "status": status(record, digest),
+                "edited": bool((record or {}).get("edited")),
+                "content": (record or {}).get("content"),
+            }
+        return states
+
+    async def translate(
+        self,
+        location_id: str,
+        object_id: str,
+        ai: "JsonAI",
+        languages: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """AI translations of the English texts, one language at a time. Each
+        needs its own review and approval before visitors hear it."""
+        obj = await self._object(location_id, object_id)
+        topics = all_topics(await venue_topics(self.db, location_id), obj)
+        source = english_source(obj.get("prepared_content"), topics)
+        if source is None:
+            raise ApplicationError(
+                "CONTENT_NOT_PREPARED", "Write the English content first.", 409
+            )
+        digest = source_hash(source)
+        failures: list[str] = []
+        done = 0
+        for code in languages or list(LANGUAGES):
+            if code not in LANGUAGES:
+                raise ApplicationError("UNKNOWN_LANGUAGE", "Unknown language.", 422)
+            try:
+                content = await translate_text(ai, source, code)
+            except GenerationFailure as failure:
+                failures.append(f"{LANGUAGES[code]}: {failure}")
+                if str(failure) in ("PROVIDER_ACCESS_DENIED",):
+                    break
+                continue
+            await self._set_translation(
+                obj["_id"], code, new_record(content, digest, ai.model)
+            )
+            done += 1
+        if not done:
+            raise ApplicationError(
+                "TRANSLATION_FAILED",
+                "Translating failed: " + "; ".join(failures) + ". Try again.",
+                502,
+            )
+        state = await self.state(location_id, object_id)
+        if failures:
+            state["warning"] = "Not translated: " + "; ".join(failures)
+        return state
+
+    async def edit_translation(
+        self, location_id: str, object_id: str, code: str, changes: dict[str, Any]
+    ) -> dict[str, Any]:
+        obj = await self._object(location_id, object_id)
+        record = (obj.get("translations") or {}).get(code)
+        if code not in LANGUAGES or not record:
+            raise ApplicationError("TRANSLATION_MISSING", "Translate first.", 409)
+        content = dict(record["content"])
+        for field in ("summary", "introduction"):
+            if field in changes:
+                if not content.get(field):
+                    raise ApplicationError(
+                        "SECTION_MISSING", f"There is no {field} to edit.", 422
+                    )
+                content[field] = changes[field]
+        if changes.get("topics"):
+            texts = dict(changes["topics"])
+            topics = []
+            for topic in content.get("topics", []):
+                if topic["key"] in texts:
+                    topic = {**topic, "text": texts.pop(topic["key"])}
+                topics.append(topic)
+            if texts:
+                raise ApplicationError(
+                    "SECTION_MISSING", "Translate again to add that topic.", 422
+                )
+            content["topics"] = topics
+        if "facts" in changes:
+            if len(changes["facts"]) != len(content.get("facts", [])):
+                raise ApplicationError(
+                    "FACTS_MISMATCH", "Edit the existing facts only.", 422
+                )
+            content["facts"] = list(changes["facts"])
+        await self._set_translation(
+            obj["_id"],
+            code,
+            {
+                **record,
+                "content": content,
+                "edited": True,
+                "review_status": "unreviewed",
+            },
+        )
+        return await self.state(location_id, object_id)
+
+    async def approve_translation(
+        self, location_id: str, object_id: str, code: str
+    ) -> dict[str, Any]:
+        obj = await self._object(location_id, object_id)
+        topics = all_topics(await venue_topics(self.db, location_id), obj)
+        record = (obj.get("translations") or {}).get(code)
+        source = english_source(obj.get("prepared_content"), topics)
+        if code not in LANGUAGES or not record:
+            raise ApplicationError("TRANSLATION_MISSING", "Translate first.", 409)
+        if status(record, source_hash(source) if source else None) == "outdated":
+            raise ApplicationError(
+                "TRANSLATION_OUTDATED",
+                "The English text changed since this translation; translate again.",
+                409,
+            )
+        await self._set_translation(
+            obj["_id"], code, {**record, "review_status": "approved"}
+        )
+        return await self.state(location_id, object_id)
+
+    async def _set_translation(
+        self, object_key: Any, code: str, record: dict[str, Any]
+    ) -> None:
+        current = await self.objects.find_one({"_id": object_key}, {"translations": 1})
+        translations = dict((current or {}).get("translations") or {})
+        translations[code] = record
+        await self.objects.update_one(
+            {"_id": object_key}, {"$set": {"translations": translations}}
+        )
 
     async def identify(self, location_id: str, object_id: str, ai: "JsonAI") -> None:
         """Reads the object's first photo (label text, title, maker) to give the

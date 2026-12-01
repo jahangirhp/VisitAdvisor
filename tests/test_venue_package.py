@@ -362,3 +362,32 @@ def test_package_carries_label_text(tmp_path):
     assert db.execute("SELECT exhibit_id, text FROM exhibit_labels").fetchall() == [
         (exhibit["id"], "Santa train, Nuremberg, c. 1925")
     ]
+
+
+def test_package_carries_translations(tmp_path):
+    source = catalog()
+    exhibit = source["objects"][0]
+    exhibit["guide"] = {
+        "intro": "A tin train.",
+        "topics": [{"key": "history", "label": "History", "text": "Made in 1925."}],
+        "translations": {
+            "nl": {
+                "intro": "Een blikken trein.",
+                "topics": [
+                    {
+                        "key": "history",
+                        "label": "Geschiedenis",
+                        "text": "Gemaakt in 1925.",
+                    }
+                ],
+            }
+        },
+    }
+    build_package(source, tmp_path / "pkg")
+    db = sqlite3.connect(tmp_path / "pkg" / "catalog.sqlite")
+    assert db.execute("SELECT language, intro FROM exhibit_guide_i18n").fetchall() == [
+        ("nl", "Een blikken trein.")
+    ]
+    assert db.execute(
+        "SELECT language, position, label FROM exhibit_topics_i18n"
+    ).fetchall() == [("nl", 0, "Geschiedenis")]

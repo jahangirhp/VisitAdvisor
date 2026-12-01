@@ -181,6 +181,21 @@ def _write_sqlite(
                 exhibit_id TEXT PRIMARY KEY REFERENCES exhibits(id),
                 intro TEXT
             );
+            CREATE TABLE exhibit_guide_i18n (
+                exhibit_id TEXT NOT NULL REFERENCES exhibits(id),
+                language TEXT NOT NULL,
+                intro TEXT,
+                PRIMARY KEY (exhibit_id, language)
+            );
+            CREATE TABLE exhibit_topics_i18n (
+                exhibit_id TEXT NOT NULL REFERENCES exhibits(id),
+                language TEXT NOT NULL,
+                position INTEGER NOT NULL,
+                key TEXT NOT NULL,
+                label TEXT NOT NULL,
+                text TEXT NOT NULL,
+                PRIMARY KEY (exhibit_id, language, position)
+            );
             CREATE TABLE exhibit_labels (
                 exhibit_id TEXT PRIMARY KEY REFERENCES exhibits(id),
                 text TEXT NOT NULL
@@ -257,6 +272,20 @@ def _write_sqlite(
                         for i, t in enumerate(guide["topics"])
                     ],
                 )
+                for language, other in sorted(
+                    (guide.get("translations") or {}).items()
+                ):
+                    connection.execute(
+                        "INSERT INTO exhibit_guide_i18n VALUES (?, ?, ?)",
+                        (obj["id"], language, other.get("intro")),
+                    )
+                    connection.executemany(
+                        "INSERT INTO exhibit_topics_i18n VALUES (?, ?, ?, ?, ?, ?)",
+                        [
+                            (obj["id"], language, i, t["key"], t["label"], t["text"])
+                            for i, t in enumerate(other["topics"])
+                        ],
+                    )
             connection.executemany(
                 "INSERT INTO views VALUES (?, ?, ?, ?, ?, ?)",
                 [
