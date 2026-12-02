@@ -1,4 +1,5 @@
 import json
+import re
 import sqlite3
 from datetime import UTC, datetime, timedelta
 
@@ -391,3 +392,26 @@ def test_package_carries_translations(tmp_path):
     assert db.execute(
         "SELECT language, position, label FROM exhibit_topics_i18n"
     ).fetchall() == [("nl", 0, "Geschiedenis")]
+
+
+def test_content_change_gets_a_new_package_version(tmp_path):
+    """Editing content (labels, guides, translations) with unchanged reference
+    photos used to rebuild under the same version and fail with
+    VERSION_CONTENT_CONFLICT; the version now follows the content too."""
+    from app.modules.live_camera.venue_package import package_version
+
+    first = catalog()
+    edited = catalog()
+    edited["objects"][0]["name"] = edited["objects"][0]["name"] + " (edited)"
+    assert first["reference_version"] == edited["reference_version"]
+    assert package_version(first) != package_version(edited)
+    assert package_version(first) == package_version(catalog())  # stable
+    assert re.fullmatch(r"[0-9a-f]{64}", package_version(first))
+    one = build_package(first, tmp_path / package_version(first))
+    two = build_package(edited, tmp_path / package_version(edited))
+    assert one["packageVersion"] != two["packageVersion"]
+    # A rebuilt copy (new created_at) is still the same version.
+    later = catalog()
+    later["created_at"] = "2030-01-01T00:00:00Z"
+    later["expires_at"] = "2030-01-08T00:00:00Z"
+    assert package_version(later) == package_version(first)
