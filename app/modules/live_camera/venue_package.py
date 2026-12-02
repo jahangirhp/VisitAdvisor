@@ -117,6 +117,26 @@ def pipeline_contract(model: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def package_version(catalog: dict[str, Any]) -> str:
+    """The package's version: changes with the reference photos AND with the
+    content shipped in it (guides, topics, labels, translations).
+
+    The reference version alone stayed the same when staff edited or approved
+    content, so a rebuilt package with new content collided with the stored
+    one (VERSION_CONTENT_CONFLICT) and phones kept the old content (304).
+    64 hex characters, like the reference version it replaces.
+    """
+    # Only what ends up in the package; never timestamps (created_at, and
+    # expires_at, which the server moves forward on every refresh).
+    content = {k: catalog.get(k) for k in ("location", "objects", "model", "policy")}
+    digest = hashlib.sha256(
+        json.dumps(content, sort_keys=True, separators=(",", ":"), default=str).encode()
+    ).hexdigest()
+    return hashlib.sha256(
+        f"{catalog['reference_version']}:{digest}".encode()
+    ).hexdigest()
+
+
 def _require(condition: bool, code: str) -> None:
     if not condition:
         raise PackageError(code)
@@ -442,7 +462,7 @@ def build_package(catalog: dict[str, Any], target: Path) -> dict[str, Any]:
             "schemaVersion": SCHEMA_VERSION,
             "venueID": catalog["location"]["id"],
             "venueName": catalog["location"]["name"],
-            "packageVersion": catalog["reference_version"],
+            "packageVersion": package_version(catalog),
             "catalogRevision": catalog.get(
                 "reference_signature", catalog["reference_version"]
             ),

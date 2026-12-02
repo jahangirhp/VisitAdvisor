@@ -1,6 +1,7 @@
 """Token-protected administration; no credentials are embedded in the UI."""
 
 import asyncio
+import io
 import secrets
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal, cast
@@ -509,9 +510,27 @@ async def upload(
             await foreground_mask.close()
 
 
+def shrink_jpeg(image: bytes, max_side: int) -> bytes:
+    """A smaller copy (longest side at most max_side) of a prepared JPEG."""
+    from PIL import Image
+
+    with Image.open(io.BytesIO(image)) as opened:
+        if max(opened.size) <= max_side:
+            return image
+        small = opened.convert("RGB")
+    small.thumbnail((max_side, max_side))
+    out = io.BytesIO()
+    small.save(out, "JPEG", quality=82)
+    return out.getvalue()
+
+
 @router.get("/venues/{location_id}/objects/{object_id}/photos/{photo_id}")
 async def photo(
-    location_id: str, object_id: str, photo_id: str, service: Service
+    location_id: str,
+    object_id: str,
+    photo_id: str,
+    service: Service,
+    max_side: Annotated[int | None, Query(ge=64, le=2048)] = None,
 ) -> Response:
     row = await service.photos.find_one(
         {
@@ -528,6 +547,8 @@ async def photo(
     image = await asyncio.to_thread(
         prepare_image, bytes(row["data"]), row["content_type"]
     )
+    if max_side:  # thumbnails for staff lists
+        image = await asyncio.to_thread(shrink_jpeg, image, max_side)
     return Response(
         image,
         media_type="image/jpeg",

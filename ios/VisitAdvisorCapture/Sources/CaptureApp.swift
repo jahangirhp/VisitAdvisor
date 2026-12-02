@@ -1,4 +1,5 @@
 import AVFoundation
+import ImageIO
 import MWDATCore
 import SwiftUI
 import UIKit
@@ -11,9 +12,11 @@ import VisitAdvisorKit
 /// uploaded to VisitAdvisor's private storage.
 @main
 struct VACaptureApp: App {
+    @UIApplicationDelegateAdaptor(CaptureAppDelegate.self) private var appDelegate
+    @Environment(\.scenePhase) private var scenePhase
     @StateObject private var glasses: GlassesLink
     @StateObject private var session = CaptureSession()
-    @StateObject private var uploads = UploadQueue()
+    @StateObject private var uploads = UploadQueue.shared
 
     init() {
         do { try Wearables.configure() } catch { NSLog("[VA Capture] Wearables.configure failed: \(error)") }
@@ -34,6 +37,7 @@ struct VACaptureApp: App {
             .environmentObject(uploads)
             .onOpenURL { _ = glasses.handle(url: $0) }
             .task(id: session.api != nil) { if let api = session.api { uploads.start(api: api) } }
+            .onChange(of: scenePhase) { _, phase in if phase == .active { uploads.kick() } }
         }
     }
 }
@@ -60,6 +64,18 @@ struct CaptureAPI: Sendable {
         let id: String
         let name: String
         let type: String?
+        let firstPhotoID: String?
+        let creator: String?
+        let year: String?
+        enum CodingKeys: String, CodingKey {
+            case id, name, type, creator, year
+            case firstPhotoID = "first_photo_id"
+        }
+        /// "Maker · year", to tell similar objects apart.
+        var subtitle: String? {
+            let parts = [creator, year].compactMap { $0?.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+            return parts.isEmpty ? nil : parts.joined(separator: " · ")
+        }
     }
     struct Inventory: Decodable { let objects: [ObjectRow] }
     struct Dataset: Codable { var agreement: Bool; var role: String }
@@ -128,6 +144,10 @@ struct CaptureAPI: Sendable {
         }
     }
     func dataset(venue: String) async throws -> Dataset { try await get("venues/\(venue)/dataset") }
+    /// A reference photo, small (older servers ignore the size and send it whole).
+    func photo(venue: String, object: String, photo: String) async throws -> Data {
+        try await send(URLRequest(url: url("venues/\(venue)/objects/\(object)/photos/\(photo)?max_side=360")))
+    }
     func setDataset(venue: String, _ dataset: Dataset) async throws -> Dataset {
         try await json("PUT", "venues/\(venue)/dataset", dataset)
     }
@@ -215,118 +235,6 @@ struct UnlockScreen: View {
     }
 }
 
-// MARK: - Clips waiting to upload
-
-/// A recorded clip and its label, kept on the phone until it is uploaded.
-struct PendingClip: Codable, Identifiable, Hashable {
-    struct Metadata: Codable, Hashable {
-        var kind: String          // "object" | "background"
-        var objectID: String?
-        var slot: String          // A, B, C or X
-        var device: String        // "glasses" | "phone"
-        var recordedAt: Date
-        var durationS: Double
-        var width: Int?
-        var height: Int?
-        var fps: Double?
-        var recognisedID: String?
-        var recognisedScore: Double?
-        var recorder: String?
-        enum CodingKeys: String, CodingKey {
-            case kind, slot, device, width, height, fps, recorder
-            case objectID = "object_id", recordedAt = "recorded_at", durationS = "duration_s"
-            case recognisedID = "recognised_id", recognisedScore = "recognised_score"
-        }
-    }
-    let id: UUID
-    let venueID: String
-    let file: String  // name in the clips folder
-    let metadata: Metadata
-}
-
-@MainActor
-final class UploadQueue: ObservableObject {
-    @Published private(set) var pending: [PendingClip] = []
-    @Published private(set) var current: String?
-    @Published var error: String?
-    @Published var wifiOnly = UserDefaults.standard.object(forKey: "capture.wifiOnly") as? Bool ?? true {
-        didSet { UserDefaults.standard.set(wifiOnly, forKey: "capture.wifiOnly") }
-    }
-    private var api: CaptureAPI?
-    private var worker: Task<Void, Never>?
-
-    static let folder: URL = {
-        let url = (try? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
-                                                appropriateFor: nil, create: true))!
-            .appending(path: "clips", directoryHint: .isDirectory)
-        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-        return url
-    }()
-    private var listURL: URL { Self.folder.appending(path: "pending.json") }
-
-    init() {
-        if let data = try? Data(contentsOf: listURL) {
-            let decoder = JSONDecoder()
-            decoder.dateDecodingStrategy = .iso8601
-            pending = (try? decoder.decode([PendingClip].self, from: data)) ?? []
-        }
-    }
-
-    private func save() {
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        try? encoder.encode(pending).write(to: listURL, options: .atomic)
-    }
-
-    func start(api: CaptureAPI) {
-        self.api = api
-        kick()
-    }
-
-    func add(_ clip: PendingClip) {
-        pending.append(clip)
-        save()
-        kick()
-    }
-
-    /// Uploads one clip after another; a failure stops the run until the next kick.
-    func kick() {
-        guard worker == nil, api != nil, !pending.isEmpty else { return }
-        worker = Task {
-            while let clip = pending.first, let api {
-                current = clip.id.uuidString
-                do {
-                    try await upload(clip, api: api)
-                    try? FileManager.default.removeItem(at: Self.folder.appending(path: clip.file))
-                    pending.removeAll { $0.id == clip.id }
-                    save()
-                    error = nil
-                } catch {
-                    self.error = "Upload paused: \(error.localizedDescription)"
-                    break
-                }
-            }
-            current = nil
-            worker = nil
-        }
-    }
-
-    private func upload(_ clip: PendingClip, api: CaptureAPI) async throws {
-        let started = try await api.startClip(venue: clip.venueID, clip.metadata)
-        var request = URLRequest(url: started.uploadURL)
-        request.httpMethod = "PUT"
-        request.setValue("video/mp4", forHTTPHeaderField: "Content-Type")
-        request.allowsCellularAccess = !wifiOnly
-        request.allowsExpensiveNetworkAccess = !wifiOnly
-        request.timeoutInterval = 300
-        let (_, response) = try await URLSession.shared.upload(for: request, fromFile: Self.folder.appending(path: clip.file))
-        guard let status = (response as? HTTPURLResponse)?.statusCode, (200..<300).contains(status) else {
-            throw CaptureAPI.Failure(code: "UPLOAD", message: "The storage refused the clip.")
-        }
-        try await api.completeClip(started.clipID)
-    }
-}
-
 // MARK: - Venues
 
 struct VenuesScreen: View {
@@ -340,7 +248,7 @@ struct VenuesScreen: View {
         NavigationStack {
             List {
                 if let error { Text(error).foregroundStyle(.red) }
-                UploadStatusRow()
+                OnThisPhoneSection()
                 Section("Venues") {
                     ForEach(venues) { venue in
                         NavigationLink(venue.name) { VenueScreen(api: api, venue: venue) }
@@ -356,25 +264,6 @@ struct VenuesScreen: View {
 
     private func load() async {
         do { venues = try await api.venues(); error = nil } catch { self.error = error.localizedDescription }
-    }
-}
-
-struct UploadStatusRow: View {
-    @EnvironmentObject private var uploads: UploadQueue
-
-    var body: some View {
-        if !uploads.pending.isEmpty || uploads.error != nil {
-            Section {
-                HStack {
-                    if uploads.current != nil { ProgressView() }
-                    Text("\(uploads.pending.count) clip\(uploads.pending.count == 1 ? "" : "s") waiting to upload")
-                    Spacer()
-                    Button("Retry") { uploads.kick() }.disabled(uploads.current != nil)
-                }
-                if let error = uploads.error { Text(error).font(.caption).foregroundStyle(.orange) }
-                Toggle("Upload on Wi-Fi only", isOn: $uploads.wifiOnly)
-            }
-        }
     }
 }
 
@@ -400,7 +289,7 @@ struct VenueScreen: View {
     @State private var error: String?
     @State private var filming: FilmTarget?
 
-    struct FilmTarget: Identifiable, Hashable { let id = UUID(); let objectID: String? }
+    struct FilmTarget: Identifiable, Hashable { let id = UUID(); let objectID: String?; var slot: String? = nil }
 
     private var complete: Int { objects.filter { progress.count($0.id) == 3 }.count }
 
@@ -436,23 +325,17 @@ struct VenueScreen: View {
             } footer: {
                 Text("Per object: clip A and B through the glasses on different visits or times of day, clip C with the phone. Also film a few background walks per room.")
             }
-            Section("Objects") {
+            Section {
                 ForEach(objects) { object in
-                    Button {
-                        filming = FilmTarget(objectID: object.id)
-                    } label: {
-                        HStack {
-                            Text(object.name).foregroundStyle(.primary)
-                            Spacer()
-                            ForEach(SlotProgress.slots, id: \.self) { slot in
-                                Text(slot).font(.caption.bold()).frame(width: 22, height: 22)
-                                    .background((progress.done[object.id] ?? []).contains(slot) ? Color.green.opacity(0.25) : Color.gray.opacity(0.15),
-                                                in: RoundedRectangle(cornerRadius: 5))
-                            }
-                        }
+                    ObjectRowView(api: api, venueID: venue.id, object: object,
+                                  done: progress.done[object.id] ?? [], enabled: dataset.agreement) { slot in
+                        filming = FilmTarget(objectID: object.id, slot: slot)
                     }
-                    .disabled(!dataset.agreement)
                 }
+            } header: {
+                Text("Objects")
+            } footer: {
+                Text("Tap an object to film its next clip, or tap A, B or C to film that clip. Check the photo before filming.")
             }
         }
         .navigationTitle(venue.name)
@@ -460,7 +343,7 @@ struct VenueScreen: View {
         .refreshable { await load() }
         .fullScreenCover(item: $filming, onDismiss: { Task { await load() } }) { target in
             FilmScreen(api: api, venue: venue, objects: objects, library: library, role: dataset.role,
-                       progress: progress, fixedObject: target.objectID)
+                       progress: progress, fixedObject: target.objectID, startSlot: target.slot)
         }
     }
 
@@ -520,17 +403,21 @@ struct FilmScreen: View {
     let role: String
     @State var progress: SlotProgress
     let fixedObject: String?
+    var startSlot: String? = nil
 
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var glasses: GlassesLink
     @EnvironmentObject private var uploads: UploadQueue
     @StateObject private var film = FilmModel()
     @State private var choosing = false
+    @State private var phoneFull = false
+    @State private var chosenSlot: String?
     @AppStorage("capture.recorder") private var recorderName = ""
 
     private var chosen: CaptureAPI.ObjectRow? { objects.first { $0.id == film.objectID } }
     private var slot: String {
         if film.background { return "X" }
+        if let chosenSlot { return chosenSlot }
         guard let id = film.objectID else { return "A" }
         return progress.next(for: id) ?? "X"
     }
@@ -555,11 +442,22 @@ struct FilmScreen: View {
             }
             .padding()
         }
-        .task { await film.start(venue: venue, library: library, fixedObject: fixedObject, glasses: glasses) }
+        .task {
+            chosenSlot = startSlot
+            if startSlot == "C" { film.device = "phone" }  // clip C is the phone clip
+            await film.start(venue: venue, library: library, fixedObject: fixedObject, glasses: glasses)
+        }
         .onDisappear { film.stop() }
+        .alert("This phone is almost full", isPresented: $phoneFull) {
+            Button("Upload now") { uploads.uploadNow(cellular: false) }
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Less than \(PhoneStorage.text(PhoneStorage.minimumFree)) free. Upload the waiting clips first – each one is removed from the phone once it is stored online.")
+        }
         .sheet(isPresented: $choosing) {
-            ObjectPicker(objects: objects, progress: progress) { id in
+            ObjectPicker(api: api, venueID: venue.id, objects: objects, progress: progress) { id in
                 film.choose(id)
+                chosenSlot = nil
                 choosing = false
             }
         }
@@ -585,8 +483,16 @@ struct FilmScreen: View {
                         Text("Background walk").font(.headline)
                         Text("No exhibit: walls, corridors, signs, objects not in the guide").font(.caption)
                     } else if let chosen {
-                        Text(chosen.name).font(.headline)
-                        Text(film.locked ? "Chosen by you · tap to change" : film.detectedText).font(.caption)
+                        HStack(spacing: 12) {
+                            ObjectThumb(api: api, venueID: venue.id, object: chosen, size: 96)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(chosen.name).font(.headline).lineLimit(2)
+                                if let subtitle = chosen.subtitle { Text(subtitle).font(.caption) }
+                                Text("Is this the object in front of you?").font(.caption.bold())
+                                Text(film.locked ? "Chosen by you · tap to change" : film.detectedText).font(.caption2)
+                            }
+                            Spacer(minLength: 0)
+                        }
                     } else {
                         Text("Point at an object").font(.headline)
                         Text(film.detectedText).font(.caption)
@@ -636,6 +542,10 @@ struct FilmScreen: View {
         if film.recording {
             await finish()
         } else {
+            if let free = PhoneStorage.free(), free < PhoneStorage.minimumFree {
+                phoneFull = true
+                return
+            }
             film.begin()
             // Stops by itself after the clip length.
             Task {
@@ -661,34 +571,192 @@ struct FilmScreen: View {
             progress.done[id, default: []].insert(slot)
         }
         film.lastSaved = "Saved \(film.background ? "background" : "clip \(slot)")"
+        chosenSlot = nil  // a chosen slot is for one clip; then back to "next missing"
         if fixedObject == nil, !film.background { film.unlock() }  // next object
     }
 }
 
 struct ObjectPicker: View {
+    let api: CaptureAPI
+    let venueID: String
     let objects: [CaptureAPI.ObjectRow]
     let progress: SlotProgress
     let choose: (String?) -> Void
     @State private var search = ""
 
+    private var matches: [CaptureAPI.ObjectRow] {
+        guard !search.isEmpty else { return objects }
+        return objects.filter {
+            $0.name.localizedCaseInsensitiveContains(search) || ($0.subtitle ?? "").localizedCaseInsensitiveContains(search)
+        }
+    }
+
     var body: some View {
         NavigationStack {
             List {
                 Button("Background walk (no exhibit)") { choose(nil) }
-                ForEach(objects.filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) }) { object in
+                ForEach(matches) { object in
                     Button { choose(object.id) } label: {
-                        HStack {
-                            Text(object.name).foregroundStyle(.primary)
-                            Spacer()
-                            Text("\(progress.count(object.id))/3").font(.caption).foregroundStyle(.secondary)
+                        HStack(spacing: 12) {
+                            ObjectThumb(api: api, venueID: venueID, object: object, size: 64)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(object.name).font(.headline).foregroundStyle(.primary).lineLimit(2)
+                                if let subtitle = object.subtitle {
+                                    Text(subtitle).font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                            Spacer(minLength: 0)
+                            Text("\(progress.count(object.id))/3").font(.callout).foregroundStyle(.secondary)
                         }
+                        .padding(.vertical, 4)
                     }
                 }
             }
-            .searchable(text: $search, prompt: "Object name")
+            .searchable(text: $search, prompt: "Name or maker")
             .navigationTitle("Which object?")
             .navigationBarTitleDisplayMode(.inline)
         }
+    }
+}
+
+/// One object in the venue list: its photo to recognise it by, and a big
+/// button per clip (A and B with the glasses, C with the phone).
+struct ObjectRowView: View {
+    let api: CaptureAPI
+    let venueID: String
+    let object: CaptureAPI.ObjectRow
+    let done: Set<String>
+    let enabled: Bool
+    let film: (String?) -> Void
+    @State private var again: String?
+
+    private var next: String? { SlotProgress.slots.first { !done.contains($0) } }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Button { film(nil) } label: {
+                HStack(spacing: 12) {
+                    ObjectThumb(api: api, venueID: venueID, object: object, size: 72)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(object.name).font(.headline).foregroundStyle(.primary).lineLimit(2)
+                        if let subtitle = object.subtitle {
+                            Text(subtitle).font(.caption).foregroundStyle(.secondary)
+                        }
+                        Text(next.map { "Next: clip \($0)" } ?? "All clips filmed")
+                            .font(.caption.bold())
+                            .foregroundStyle(next == nil ? Color.green : Color.accentColor)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            HStack(spacing: 10) {
+                ForEach(SlotProgress.slots, id: \.self) { slot in
+                    let filmed = done.contains(slot)
+                    Button {
+                        if filmed { again = slot } else { film(slot) }
+                    } label: {
+                        VStack(spacing: 2) {
+                            HStack(spacing: 4) {
+                                Text(slot).font(.title3.bold())
+                                if filmed { Image(systemName: "checkmark").font(.caption.bold()) }
+                            }
+                            Text(slot == "C" ? "Phone" : "Glasses").font(.caption2)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 54)
+                        .foregroundStyle(filmed ? Color.green : Color.primary)
+                        .background(filmed ? Color.green.opacity(0.15) : Color.gray.opacity(0.15),
+                                    in: RoundedRectangle(cornerRadius: 12))
+                        .overlay(RoundedRectangle(cornerRadius: 12)
+                            .stroke(slot == next ? Color.accentColor : .clear, lineWidth: 2))
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("Clip \(slot), \(slot == "C" ? "phone" : "glasses")\(filmed ? ", filmed" : "")")
+                }
+            }
+        }
+        .padding(.vertical, 6)
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.5)
+        .confirmationDialog("Clip \(again ?? "") of this object is already filmed.",
+                            isPresented: Binding(get: { again != nil }, set: { if !$0 { again = nil } }),
+                            titleVisibility: .visible) {
+            Button("Film it again") { if let slot = again { film(slot) } }
+        } message: {
+            Text("The new clip is added; the first one is kept.")
+        }
+    }
+}
+
+/// An object's first reference photo, small, cached on the phone.
+struct ObjectThumb: View {
+    let api: CaptureAPI
+    let venueID: String
+    let object: CaptureAPI.ObjectRow
+    var size: CGFloat = 56
+    @ObservedObject private var thumbnails = Thumbnails.shared
+
+    var body: some View {
+        ZStack {
+            Color.gray.opacity(0.15)
+            if let id = object.firstPhotoID, let image = thumbnails.images[id] {
+                Image(uiImage: image).resizable().scaledToFill()
+            } else {
+                Image(systemName: object.firstPhotoID == nil ? "photo.badge.exclamationmark" : "photo")
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .task(id: object.firstPhotoID) {
+            if let id = object.firstPhotoID { thumbnails.load(api: api, venue: venueID, object: object.id, photo: id) }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+@MainActor
+final class Thumbnails: ObservableObject {
+    static let shared = Thumbnails()
+    @Published private(set) var images: [String: UIImage] = [:]
+    private var loading: Set<String> = []
+    private let folder: URL = {
+        let url = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appending(path: "thumbnails", directoryHint: .isDirectory)
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }()
+
+    func load(api: CaptureAPI, venue: String, object: String, photo: String) {
+        guard images[photo] == nil, !loading.contains(photo) else { return }
+        let file = folder.appending(path: "\(photo).jpg")
+        if let data = try? Data(contentsOf: file), let image = UIImage(data: data) {
+            images[photo] = image
+            return
+        }
+        loading.insert(photo)
+        Task {
+            defer { _ = loading.remove(photo) }
+            guard let data = try? await api.photo(venue: venue, object: object, photo: photo) else { return }
+            let small = await Task.detached { Self.downsample(data, maxSide: 360) }.value
+            guard let small else { return }
+            images[photo] = small
+            try? small.jpegData(compressionQuality: 0.8)?.write(to: file)
+        }
+    }
+
+    nonisolated static func downsample(_ data: Data, maxSide: CGFloat) -> UIImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary)
+        else { return nil }
+        let options = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxSide,
+        ] as CFDictionary
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options) else { return nil }
+        return UIImage(cgImage: image)
     }
 }
 

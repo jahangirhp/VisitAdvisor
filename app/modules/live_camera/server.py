@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 import os
 import re
 import secrets
@@ -23,9 +24,14 @@ from app.db.mongodb import MongoDB
 from app.modules.live_camera.experience import read_experience
 from app.modules.live_camera.inference import CameraFailure, CameraRecognizer
 from app.modules.live_camera.references import AtlasCameraReferences
-from app.modules.live_camera.venue_package import PackageError, build_package
+from app.modules.live_camera.venue_package import (
+    PackageError,
+    build_package,
+    package_version,
+)
 
 STATIC = Path(__file__).with_name("static")
+log = logging.getLogger("visitadvisor.package")
 MAX_FRAME_BYTES = 256 * 1024
 
 
@@ -322,7 +328,8 @@ def create_camera_app(
         value = await engine(location_id)
         if value.catalog["location"]["id"] != location_id:
             raise CameraFailure("REFERENCES_CHANGED", 409)
-        version = value.reference_version
+        # Changes with the references and with the content in the package.
+        version = await run_in_threadpool(package_version, value.catalog)
         etag = f'"{version}"'
         if request.headers.get("if-none-match") == etag:
             return Response(status_code=304, headers={"ETag": etag})
@@ -330,9 +337,11 @@ def create_camera_app(
             manifest = await run_in_threadpool(
                 build_package, value.catalog, root / version
             )
-        except PackageError:
+        except PackageError as error:
+            log.warning("package %s unavailable: %s", location_id, error)
             raise CameraFailure("PACKAGE_UNAVAILABLE", 409) from None
         except Exception:
+            log.exception("package %s failed", location_id)
             raise CameraFailure("PACKAGE_UNAVAILABLE") from None
         return JSONResponse(manifest, headers={"ETag": etag})
 
@@ -363,7 +372,7 @@ def create_camera_app(
                 value.catalog,
                 settings.live_camera_package_cache
                 / location_id
-                / value.reference_version,
+                / package_version(value.catalog),
             )
         except PackageError as error:
             # Fixed safe codes only (see PackageError); shown to the admin.

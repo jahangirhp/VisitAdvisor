@@ -170,6 +170,8 @@ class PhotoService:
                     "location_id": 1,
                     "external_id": 1,
                     "recognition_disabled": 1,
+                    "creator": 1,
+                    "year": 1,
                 },
             )
             .sort("_id", 1)
@@ -221,6 +223,9 @@ class PhotoService:
                     [p for p in photos if p["object_id"] == str(obj["_id"])],
                 )
             )
+            # Shown next to the name so staff can tell similar objects apart.
+            rows[-1]["creator"] = obj.get("creator")
+            rows[-1]["year"] = None if obj.get("year") is None else str(obj["year"])
         for row in rows:
             first = next((p for p in photos if p["object_id"] == row["id"]), None)
             row["first_photo_id"] = str(first["_id"]) if first else None
