@@ -49,11 +49,20 @@ gcloud run deploy "$SERVICE" --image "$IMAGE" --region "$REGION" --project "$PRO
 URL=$(gcloud run services describe "$SERVICE" --region "$REGION" --project "$PROJECT" \
   --format='value(status.traffic[].url)' | tr ';' '\n' | grep 'preview---' | head -1)
 echo "3/4 Checking $URL"
+# A version without traffic is asleep: its first answer waits for the
+# recognition model to load (about a minute). Keep asking for up to 4 minutes.
 for path in /health /health/database; do
-  if ! curl -fsS --max-time 30 "$URL$path" >/dev/null; then
-    echo "The new version is not healthy ($path). Visitors stay on the old version." >&2
-    exit 1
-  fi
+  for attempt in $(seq 1 12); do
+    if curl -fsS --max-time 60 "$URL$path" >/dev/null 2>&1; then
+      echo "    $path ok"
+      continue 2
+    fi
+    echo "    $path not ready yet (try $attempt/12), waiting…"
+    sleep 20
+  done
+  echo "The new version is not healthy ($path). Visitors stay on the old version." >&2
+  echo "Look at its logs: Cloud Run > $SERVICE > Revisions > $SERVICE-$SUFFIX" >&2
+  exit 1
 done
 
 echo "4/4 Moving all traffic to $SERVICE-$SUFFIX"
