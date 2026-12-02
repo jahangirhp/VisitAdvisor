@@ -20,6 +20,7 @@ from app.modules.admin.capture import (
     parse_capture_metadata,
 )
 from app.modules.admin.content import ContentService
+from app.modules.admin.dataset import ClipStart, VenueDataset
 from app.modules.admin.server_capture import (
     AnalysisPrompt,
     AnalysisResult,
@@ -844,6 +845,79 @@ async def label_photo(location_id: str, object_id: str, database: Database) -> R
         media_type="image/jpeg",
         headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
     )
+
+
+def dataset_storage(request: Request) -> Any:
+    """The training-footage bucket (tests set `app.state.dataset_storage`)."""
+    import httpx
+
+    from app.modules.admin.dataset import GcsStorage
+
+    override = getattr(request.app.state, "dataset_storage", None)
+    if override is not None:
+        return override
+    bucket = request.app.state.settings.dataset_bucket
+    if not bucket:
+        raise ApplicationError(
+            "DATASET_BUCKET_REQUIRED",
+            "Training footage storage is not set up on the server (DATASET_BUCKET).",
+            503,
+        )
+    return GcsStorage(bucket, httpx.AsyncClient(timeout=30))
+
+
+@router.get("/venues/{location_id}/dataset")
+async def venue_dataset(location_id: str, database: Database) -> dict[str, Any]:
+    from app.modules.admin.dataset import DatasetService
+
+    return await DatasetService(database).venue(validate_id(location_id))
+
+
+@router.put("/venues/{location_id}/dataset")
+async def set_venue_dataset(
+    location_id: str, body: VenueDataset, database: Database
+) -> dict[str, Any]:
+    from app.modules.admin.dataset import DatasetService
+
+    return await DatasetService(database).set_venue(validate_id(location_id), body)
+
+
+@router.post("/venues/{location_id}/clips", status_code=201)
+async def start_clip(
+    location_id: str, body: ClipStart, request: Request, database: Database
+) -> dict[str, Any]:
+    """Registers a training clip and returns a one-time upload address."""
+    from app.modules.admin.dataset import DatasetService
+
+    storage = dataset_storage(request)
+    return await DatasetService(database).start(validate_id(location_id), body, storage)
+
+
+@router.post("/clips/{clip_id}/complete")
+async def complete_clip(
+    clip_id: str, request: Request, database: Database
+) -> dict[str, Any]:
+    from app.modules.admin.dataset import DatasetService
+
+    if not clip_id.isalnum() or len(clip_id) > 32:
+        raise ApplicationError("CLIP_NOT_FOUND", "Clip not found.", 404)
+    storage = dataset_storage(request)
+    return await DatasetService(database).complete(clip_id, storage)
+
+
+@router.get("/venues/{location_id}/clips")
+async def venue_clips(location_id: str, database: Database) -> dict[str, Any]:
+    from app.modules.admin.dataset import DatasetService
+
+    return {"clips": await DatasetService(database).list(validate_id(location_id))}
+
+
+@router.get("/venues/{location_id}/clips.csv")
+async def venue_clips_csv(location_id: str, database: Database) -> Response:
+    from app.modules.admin.dataset import DatasetService
+
+    text = await DatasetService(database).csv(validate_id(location_id))
+    return Response(text, media_type="text/csv", headers={"Cache-Control": "no-store"})
 
 
 @router.post(ContentPath + "/candidates/{candidate_id}")

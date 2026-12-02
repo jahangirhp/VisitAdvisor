@@ -668,3 +668,89 @@ def test_placeholder_name_is_not_searched():
     text = describe(obj, None)
     assert "name not known" in text and "Museum label: Bronze head" in text
     assert keywords(obj) == set()
+
+
+class FakeStorage:
+    bucket = "va-dataset"
+
+    def __init__(self):
+        self.started: list[str] = []
+        self.sizes: dict[str, int] = {}
+
+    async def start_upload(self, path, content_type):
+        self.started.append(path)
+        return "https://storage.googleapis.com/upload/session/" + str(len(self.started))
+
+    async def size(self, path):
+        return self.sizes.get(path)
+
+
+def test_training_clips_need_agreement_and_record_labels(content):
+    from tests.test_admin_photos import LOCATION, OBJECT
+
+    client, db, _ = content
+    db["dataset_clips"] = type(db["objects"])([])
+    storage = FakeStorage()
+    client.app.state.dataset_storage = storage
+    venue = f"/api/v1/admin/venues/{LOCATION}"
+    clip = {
+        "object_id": OBJECT,
+        "slot": "A",
+        "device": "glasses",
+        "recorded_at": "2027-01-15T10:30:00Z",
+        "duration_s": 18.5,
+        "recognised_id": OBJECT,
+        "recognised_score": 0.81,
+    }
+    refused = client.post(venue + "/clips", headers=HEADERS, json=clip)
+    assert refused.json()["error"]["code"] == "NO_DATA_AGREEMENT"
+
+    state = client.put(
+        venue + "/dataset", headers=HEADERS, json={"agreement": True, "role": "test"}
+    ).json()
+    assert state["agreement"] is True and state["role"] == "test"
+    started = client.post(venue + "/clips", headers=HEADERS, json=clip).json()
+    assert started["upload_url"].startswith("https://storage.googleapis.com/")
+    path = started["path"]
+    assert path.startswith(
+        f"venues/{LOCATION}/clips/{OBJECT}_A_glasses_20270115-103000_"
+    )
+
+    background = client.post(
+        venue + "/clips",
+        headers=HEADERS,
+        json={**clip, "kind": "background", "object_id": None, "slot": "X"},
+    ).json()
+    assert "/clips/background_X_glasses_" in background["path"]
+
+    clip_id = started["clip_id"]
+    incomplete = client.post(f"/api/v1/admin/clips/{clip_id}/complete", headers=HEADERS)
+    assert incomplete.json()["error"]["code"] == "UPLOAD_INCOMPLETE"
+    storage.sizes[path] = 4_200_000
+    done = client.post(f"/api/v1/admin/clips/{clip_id}/complete", headers=HEADERS)
+    assert done.json()["status"] == "uploaded"
+
+    listed = client.get(venue + "/clips", headers=HEADERS).json()["clips"]
+    assert {c["status"] for c in listed} == {"uploaded", "uploading"}
+    table = client.get(venue + "/clips.csv", headers=HEADERS).text
+    assert f"gs://va-dataset/{path}" in table and ",test,object," in table
+    assert table.count("\n") == 2  # header + the one uploaded clip
+
+
+def test_training_clips_need_a_bucket(setup):  # noqa: F811 - fixture
+    from tests.test_admin_photos import LOCATION
+
+    client, *_ = setup
+    response = client.post(
+        f"/api/v1/admin/venues/{LOCATION}/clips",
+        headers=HEADERS,
+        json={
+            "slot": "A",
+            "device": "phone",
+            "recorded_at": "2027-01-15T10:30:00Z",
+            "duration_s": 10,
+            "object_id": None,
+            "kind": "background",
+        },
+    )
+    assert response.json()["error"]["code"] == "DATASET_BUCKET_REQUIRED"

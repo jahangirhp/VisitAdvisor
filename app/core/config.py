@@ -31,6 +31,8 @@ class Settings(BaseSettings):
     content_ai: Literal["auto", "openai", "gemini"] = "auto"
     gemini_api_key: SecretStr | None = None
     gemini_model: str = Field(default="gemini-2.5-flash", min_length=1)
+    # Private bucket for training footage from the VA Capture app.
+    dataset_bucket: str | None = None
     embedding_model: str = Field(default="text-embedding-3-small", min_length=1)
     embedding_dimensions: int = Field(default=1536, ge=1, le=3072)
     vector_index_name: str = Field(default="visitadvisor_identity_v1", min_length=1)
