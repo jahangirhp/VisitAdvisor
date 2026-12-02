@@ -29,6 +29,7 @@ targets:
     sources:
       - path: VisitAdvisorApp/Sources
       - path: VisitAdvisorApp/OpenCV
+      - path: VisitAdvisorApp/Resources/Assets.xcassets
       - path: VisitAdvisorApp/Resources/Info.plist
         buildPhase: none
       - path: VisitAdvisorApp/Resources/VisitAdvisor.entitlements
@@ -64,6 +65,7 @@ targets:
         OTHER_LDFLAGS: -lc++
         TARGETED_DEVICE_FAMILY: "1"
         GENERATE_INFOPLIST_FILE: NO
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
       configs:
         # Recognition is far too slow unoptimised; keep DEBUG features, optimise code.
         Debug:
@@ -78,6 +80,7 @@ targets:
       - path: VisitAdvisorAdmin/Sources
       # Same on-device natural voice as the visitor app.
       - path: VisitAdvisorApp/Sources/NaturalVoice.swift
+      - path: VisitAdvisorAdmin/Resources/Assets.xcassets
       - path: VisitAdvisorAdmin/Resources/Info.plist
         buildPhase: none
     dependencies:
@@ -91,6 +94,7 @@ targets:
         PRODUCT_NAME: VisitAdvisorAdmin
         INFOPLIST_FILE: VisitAdvisorAdmin/Resources/Info.plist
         GENERATE_INFOPLIST_FILE: NO
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         TARGETED_DEVICE_FAMILY: "1"
       configs:
         Debug:
@@ -113,6 +117,7 @@ targets:
       - path: VisitAdvisorApp/Sources/VenuePackageStore.swift
       - path: VisitAdvisorApp/Sources/LibraryModel.swift
       - path: VisitAdvisorApp/OpenCV
+      - path: VisitAdvisorCapture/Resources/Assets.xcassets
       - path: VisitAdvisorCapture/Resources/Info.plist
         buildPhase: none
       - path: VisitAdvisorCapture/Resources/VACapture.entitlements
@@ -143,6 +148,7 @@ targets:
         OTHER_LDFLAGS: -lc++
         TARGETED_DEVICE_FAMILY: "1"
         GENERATE_INFOPLIST_FILE: NO
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
       configs:
         Debug:
           SWIFT_OPTIMIZATION_LEVEL: -O
