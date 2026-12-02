@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 import VisitAdvisorKit
 
 /// Where recognition frames come from. Every source emits the same
@@ -103,4 +104,16 @@ final class BusyFlag: @unchecked Sendable {
 
 extension CameraFrameSource: FrameSource {
     func prepare() async throws { try await configure() }
+}
+
+
+/// Hands every frame to a recorder while one is attached (thread-safe).
+final class FrameTap: @unchecked Sendable {
+    private let lock = NSLock()
+    private var handler: ((UIImage) -> Void)?
+
+    var isActive: Bool { lock.withLock { handler != nil } }
+    func attach(_ handler: @escaping (UIImage) -> Void) { lock.withLock { self.handler = handler } }
+    func detach() { lock.withLock { handler = nil } }
+    func deliver(_ image: UIImage) { lock.withLock { handler }?(image) }
 }

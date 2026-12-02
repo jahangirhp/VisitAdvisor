@@ -28,6 +28,9 @@ final class CameraFrameSource: NSObject, AVCaptureVideoDataOutputSampleBufferDel
     private var lastSample = 0.0
     private var nextID = 0
     var samplesPerSecond = 5.0  // ~30 ms per frame on device; faster lock-on
+    /// Every camera buffer, for recording (VA Capture). Set before `start()`;
+    /// called on the capture queue, so it must be quick.
+    var onSampleBuffer: (@Sendable (CMSampleBuffer) -> Void)?
 
     enum CameraError: LocalizedError {
         case permissionDenied, unavailable
@@ -84,6 +87,7 @@ final class CameraFrameSource: NSObject, AVCaptureVideoDataOutputSampleBufferDel
     func stop() { sessionQueue.async { if self.session.isRunning { self.session.stopRunning() } } }
 
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
+        onSampleBuffer?(sampleBuffer)
         let now = ProcessInfo.processInfo.systemUptime * 1000
         guard let continuation, now - lastSample >= 1000 / samplesPerSecond,
               let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer),

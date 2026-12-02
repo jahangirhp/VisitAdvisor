@@ -48,6 +48,8 @@ final class GlassesFrameSource: ObservableObject, FrameSource {
     /// feed keeps flowing; a frame arriving while one is converting is skipped.
     private let work = DispatchQueue(label: "glasses.frames", qos: .userInitiated)
     private let busy = BusyFlag()
+    /// Every decoded glasses frame while recording (VA Capture).
+    nonisolated let recorder = FrameTap()
     private var session: DeviceSession?
     private var camera: MWDATCamera.Camera?
     private let sessionTokens = ListenerTokenBag()
@@ -170,12 +172,14 @@ final class GlassesFrameSource: ObservableObject, FrameSource {
         stream.errorPublisher.listen { [weak self] error in
             Task { @MainActor in self?.failed(error.localizedDescription) }
         }.store(in: streamTokens)
-        let sampler = sampler, previewGate = previewGate, work = work, busy = busy
+        let sampler = sampler, previewGate = previewGate, work = work, busy = busy, recorder = recorder
         stream.videoFramePublisher.listen { [weak self] frame in
             // SDK callback: keep it light. Decide first, then hand off.
             let showPreview = previewGate.admit()
             let wantSample = !busy.isSet && sampler.wouldAdmit()
-            guard showPreview || wantSample, let image = frame.makeUIImage() else { return }
+            let recording = recorder.isActive
+            guard showPreview || wantSample || recording, let image = frame.makeUIImage() else { return }
+            if recording { recorder.deliver(image) }
             if showPreview {
                 Task { @MainActor in self?.preview = image }
             }

@@ -1,5 +1,6 @@
 import CoreML
 import Foundation
+import SQLite3
 import Vision
 import VisitAdvisorKit
 
@@ -300,11 +301,31 @@ final class LabelReader: @unchecked Sendable {  // immutable after init
     ]
 
     init(package: VenuePackage) {
-        let labels = CatalogContent.labels(in: package)
+        let labels = Self.labels(in: package)
         entries = package.index.exhibits.values.map { exhibit in
             Entry(id: exhibit.id, name: Self.words(exhibit.name), maker: Self.words(exhibit.creator ?? ""),
                   label: Self.words(labels[exhibit.id] ?? ""))
         }
+    }
+
+    /// Label/plaque text per exhibit, read from the admin's photo (packages
+    /// prepared before this have no such table: empty).
+    static func labels(in package: VenuePackage) -> [String: String] {
+        var db: OpaquePointer?
+        let path = package.directory.appending(path: "catalog.sqlite").path
+        guard sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db else { return [:] }
+        defer { sqlite3_close(db) }
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "SELECT exhibit_id, text FROM exhibit_labels", -1, &statement, nil) == SQLITE_OK,
+              let statement else { return [:] }
+        defer { sqlite3_finalize(statement) }
+        var labels: [String: String] = [:]
+        while sqlite3_step(statement) == SQLITE_ROW {
+            if let id = sqlite3_column_text(statement, 0), let text = sqlite3_column_text(statement, 1) {
+                labels[String(cString: id)] = String(cString: text)
+            }
+        }
+        return labels
     }
 
     var isUseful: Bool { entries.contains { !$0.name.isEmpty || !$0.label.isEmpty } }
