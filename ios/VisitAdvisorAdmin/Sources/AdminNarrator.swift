@@ -177,16 +177,7 @@ struct ObjectDetailsFields: View {
                         Button("Done") { focus = nil }
                     }
                 }
-            Picker("Type", selection: $type) {
-                ForEach(ObjectKind.allCases) { kind in
-                    Section(kind.title) {
-                        ForEach(kind.types, id: \.value) { Text($0.label).tag($0.value) }
-                    }
-                }
-                if !ObjectKind.allCases.contains(where: { $0.types.contains { $0.value == type } }) {
-                    Text(type.capitalized).tag(type)
-                }
-            }
+            KindPicker(type: $type)
             .onChange(of: type) { _, _ in saveIfChanged() }
             TextField("Creator", text: $creator)
                 .focused($focus, equals: .creator)

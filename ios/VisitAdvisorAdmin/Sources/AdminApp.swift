@@ -393,7 +393,7 @@ struct NewObjectView: View {
     let venue: AdminVenue
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
-    @State private var type = "sculpture"
+    @State private var type = "artifact"
     @State private var creator = ""
     @State private var year = ""
     @State private var description = ""
@@ -449,13 +449,7 @@ struct NewObjectView: View {
                         Button("Name unknown – fill in later") { name = "Unnamed object" }
                             .font(.caption)
                     }
-                    Picker("Type", selection: $type) {
-                        ForEach(ObjectKind.allCases) { kind in
-                            Section(kind.title) {
-                                ForEach(kind.types, id: \.value) { Text($0.label).tag($0.value) }
-                            }
-                        }
-                    }
+                    KindPicker(type: $type)
                     if fromLabel.contains("type") { checkNote }
                     field("Creator", text: $creator, key: "creator")
                     field("Year or period", text: $year, key: "year")
@@ -541,8 +535,9 @@ struct NewObjectView: View {
             fill(found.creator, &creator, "creator")
             fill(found.year, &year, "year")
             fill(found.description, &description, "description")
-            if ObjectKind.allCases.contains(where: { $0.types.contains { $0.value == found.type } }), found.type != "other" {
-                type = found.type
+            let exact = found.type.lowercased()
+            if ObjectKind.allCases.contains(where: { $0.types.contains(exact) }), exact != "other" {
+                type = exact
                 filled.insert("type")
             }
             // Set after filling: editing a field afterwards clears its note.
@@ -833,38 +828,52 @@ struct SavedPhotoRow: View {
     }
 }
 
-/// The three ways recognition treats an object (server: planar, multiview,
-/// scene); the exact type is still stored and shown to visitors.
+/// The two ways recognition treats an object (server: planar or multiview).
+/// Staff only choose the kind; the exact type ("drawing", "sculpture") comes
+/// from the label reading or defaults, and is what visitors see.
 enum ObjectKind: String, CaseIterable, Identifiable {
-    case flat, object3D, scene
+    case flat, object3D
     var id: String { rawValue }
 
     var title: String {
         switch self {
         case .flat: "2D artwork"
         case .object3D: "3D object"
-        case .scene: "Room / building"
         }
     }
 
-    var types: [(value: String, label: String)] {
+    /// Exact types that belong to the kind (the label reading may name one).
+    var types: [String] {
         switch self {
-        case .flat: [("painting", "Painting"), ("drawing", "Drawing"), ("print", "Print"), ("photograph", "Photograph")]
-        case .object3D: [("sculpture", "Sculpture / statue"), ("artifact", "Artifact / exhibit"), ("other", "Other object")]
-        case .scene: [("room", "Room / interior"), ("building", "Building / architecture")]
+        case .flat: ["painting", "drawing", "print", "photograph"]
+        case .object3D: ["sculpture", "artifact", "other"]
         }
     }
 
-    /// The kind a type belongs to.
-    static func of(_ type: String) -> ObjectKind {
-        allCases.first { kind in kind.types.contains { $0.value == type } } ?? .object3D
-    }
+    var defaultType: String { self == .flat ? "painting" : "artifact" }
+
+    /// The kind a type belongs to; anything else (also old room/building) is 3D.
+    static func of(_ type: String) -> ObjectKind { isPlanar(type) ? .flat : .object3D }
 
     var help: String {
         switch self {
-        case .flat: "Matched by its details. 3 photos: straight on and at 45° each side."
-        case .object3D: "Matched from several angles. 4 photos: front, 45° each side and back."
-        case .scene: "Matched as a whole view; the full photo is always used."
+        case .flat: "Paintings, drawings, prints, photos. 3 photos: straight on and at 45° each side."
+        case .object3D: "Statues, objects, rooms, anything else. 4 photos: front, 45° each side and back."
         }
+    }
+}
+
+/// 2D / 3D switch over an object's type string. Switching kind sets that
+/// kind's default type; a more exact type of the same kind is kept.
+struct KindPicker: View {
+    @Binding var type: String
+
+    var body: some View {
+        Picker("Kind", selection: Binding(get: { ObjectKind.of(type) }, set: { kind in
+            if ObjectKind.of(type) != kind { type = kind.defaultType }
+        })) {
+            ForEach(ObjectKind.allCases) { Text($0.title).tag($0) }
+        }
+        .pickerStyle(.segmented)
     }
 }
