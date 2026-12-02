@@ -24,9 +24,9 @@ from typing import Any
 import torch
 from PIL import Image
 
-from training.common import Frame, read_frames
-from training.evaluate import evaluate, summary
-from training.model import Encoder, augment, save_json
+from ml.training.common import Frame, read_frames
+from ml.training.evaluate import evaluate, summary
+from ml.training.model import Encoder, augment, save_json
 
 
 def supcon(
@@ -210,7 +210,7 @@ def train(args: Any, encoder: Encoder | None = None) -> Path:
         print("No epoch beat the base model on the test venue; nothing to export.")
     (run / "objects.json").write_text(json.dumps(index))
     if not args.skip_eval:
-        from training.report import render
+        from ml.training.report import render
 
         (run / "report.html").write_text(render(run))
         print(f"Before/after report: {run / 'report.html'}")

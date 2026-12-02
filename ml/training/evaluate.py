@@ -21,7 +21,7 @@ from typing import Any
 
 import numpy as np
 
-from training.common import FLOOR, MARGIN, Frame, read_frames, venues
+from ml.training.common import FLOOR, MARGIN, Frame, read_frames, venues
 
 
 def object_scores(
@@ -170,7 +170,7 @@ def summary(report: dict[str, Any]) -> str:
 
 
 def main(args: Any) -> None:
-    from training.model import Encoder
+    from ml.training.model import Encoder
 
     encoder = Encoder.load(args.model, args.download)
     report = evaluate(encoder, args.workspace, args.role, args.device, args.venue)

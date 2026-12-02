@@ -12,10 +12,10 @@ import httpx
 import numpy as np
 import pytest
 
-from training.common import Frame, read_frames, write_frames
-from training.evaluate import score
-from training.frames import extract, sample
-from training.pull import AdminClient, pull
+from ml.training.common import Frame, read_frames, write_frames
+from ml.training.evaluate import score
+from ml.training.frames import extract, sample
+from ml.training.pull import AdminClient, pull
 
 
 def pattern(seed: int, size: int = 360) -> np.ndarray:
@@ -214,7 +214,7 @@ def test_frames_manifest_has_references_and_clip_frames(tmp_path: Path) -> None:
 
 def test_supcon_prefers_grouped_embeddings() -> None:
     torch = pytest.importorskip("torch")
-    from training.train import supcon
+    from ml.training.train import supcon
 
     labels = torch.tensor([0, 0, 1, 1, -1])
     grouped = torch.nn.functional.normalize(
@@ -230,7 +230,7 @@ def tiny_encoder() -> object:
     torch = pytest.importorskip("torch")
     pytest.importorskip("peft")
     transformers = pytest.importorskip("transformers")
-    from training.model import Encoder
+    from ml.training.model import Encoder
 
     torch.manual_seed(0)
     config = transformers.Dinov2Config(
@@ -267,8 +267,8 @@ def run_args(workspace: Path, skip_eval: bool) -> SimpleNamespace:
 def test_tiny_lora_run_trains_and_exports_onnx(tmp_path: Path) -> None:
     pytest.importorskip("onnxruntime")
     pytest.importorskip("onnx")
-    from training.export import export
-    from training.train import train
+    from ml.training.export import export
+    from ml.training.train import train
 
     workspace = synthetic_workspace(tmp_path)
     extract(workspace, log=lambda _: None)
@@ -284,7 +284,7 @@ def test_tiny_lora_run_trains_and_exports_onnx(tmp_path: Path) -> None:
 def test_training_scores_the_test_venue_and_keeps_only_improvements(
     tmp_path: Path,
 ) -> None:
-    from training.train import train
+    from ml.training.train import train
 
     workspace = synthetic_workspace(tmp_path)
     extract(workspace, log=lambda _: None)
@@ -338,7 +338,7 @@ def history_run(tmp_path: Path, after: dict | None) -> Path:
 
 
 def test_report_says_ship_when_wrong_answers_drop(tmp_path: Path) -> None:
-    from training.report import render, text_summary
+    from ml.training.report import render, text_summary
 
     after = {
         "name": "Test venue",
@@ -360,13 +360,13 @@ def test_report_says_ship_when_wrong_answers_drop(tmp_path: Path) -> None:
 
 
 def test_report_says_keep_when_nothing_improved(tmp_path: Path) -> None:
-    from training.report import render
+    from ml.training.report import render
 
     assert 'class="verdict keep"' in render(history_run(tmp_path, None))
 
 
 def test_report_flags_more_wrong_answers(tmp_path: Path) -> None:
-    from training.report import verdict
+    from ml.training.report import verdict
 
     before = {"wrong_decided": 0.05, "clip_top1": 0.8}
     assert verdict(before, {"wrong_decided": 0.07, "clip_top1": 0.85})[0] == "keep"

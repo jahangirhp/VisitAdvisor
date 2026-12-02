@@ -14,7 +14,7 @@ from typing import Any
 import cv2
 import numpy as np
 
-from training.common import Frame, venues, write_frames
+from ml.training.common import Frame, venues, write_frames
 
 SHORT_EDGE = 320  # enough for the 256 -> 224 camera crop, with room to augment
 

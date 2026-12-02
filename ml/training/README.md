@@ -9,7 +9,7 @@ API server.
 ```bash
 cd ~/Projects/visitadvisor
 python3 -m venv .venv-train && source .venv-train/bin/activate
-pip install -e . -r training/requirements.txt
+pip install -e . -r ml/training/requirements.txt
 gcloud auth application-default login           # read access to the clips bucket
 export ADMIN_TOKEN=...                           # same token as VA Admin (never commit it)
 export DATASET_BUCKET=visitadvisor-joan-20260920-training-clips
@@ -21,12 +21,12 @@ On a GPU machine (Colab, a cloud GPU) do the same after `git clone`.
 
 | Step | Command | Where | Time |
 |---|---|---|---|
-| 1. Pull | `python -m training pull` | anywhere | minutes |
-| 2. Frames | `python -m training frames` | anywhere | minutes |
-| 3. Baseline | `python -m training eval --model base --download` | Mac is fine | minutes |
-| 4. Train | `python -m training train --download` | **GPU** | ~1–2 h |
-| 5. Report | `python -m training report .local/training/runs/<run>` | anywhere | seconds |
-| 6. Export | `python -m training export .local/training/runs/<run>` | anywhere | minutes |
+| 1. Pull | `python -m ml.training pull` | anywhere | minutes |
+| 2. Frames | `python -m ml.training frames` | anywhere | minutes |
+| 3. Baseline | `python -m ml.training eval --model base --download` | Mac is fine | minutes |
+| 4. Train | `python -m ml.training train --download` | **GPU** | ~1–2 h |
+| 5. Report | `python -m ml.training report .local/training/runs/<run>` | anywhere | seconds |
+| 6. Export | `python -m ml.training export .local/training/runs/<run>` | anywhere | minutes |
 
 Then Core ML for the phones, on a Mac:
 `python -m scripts.convert_dinov2_coreml --weights <run>/merged --output <run>/coreml`

@@ -5,7 +5,7 @@ Run on a Mac (Core ML prediction is only available on macOS):
     pip install -e ".[visual]" "coremltools>=8,<9"
     python -m scripts.convert_dinov2_coreml --download --output .local/coreml
 
-A fine-tuned model (``python -m training export``) converts the same way with
+A fine-tuned model (``python -m ml.training export``) converts the same way with
 ``--weights <run>/merged``; everything else, including the parity check, is
 identical.
 

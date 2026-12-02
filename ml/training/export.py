@@ -26,8 +26,8 @@ from typing import Any
 import numpy as np
 import torch
 
-from training.common import DIMENSIONS, MODEL, REVISION
-from training.model import SIZE, Encoder, save_json
+from ml.training.common import DIMENSIONS, MODEL, REVISION
+from ml.training.model import SIZE, Encoder, save_json
 
 PARITY_LIMIT = 1e-4
 

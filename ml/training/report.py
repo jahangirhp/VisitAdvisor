@@ -1,5 +1,5 @@
 # ruff: noqa: E501 — HTML/SVG template strings read better unwrapped.
-"""Before/after report for a training run: `python -m training report <run>`.
+"""Before/after report for a training run: `python -m ml.training report <run>`.
 
 Reads the run's history (baseline = the untouched model, then every epoch on
 the held-out test venue) and writes `report.html` next to it: a verdict, the

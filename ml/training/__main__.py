@@ -1,4 +1,4 @@
-"""python -m training <pull|frames|eval|train|report|export> --help"""
+"""python -m ml.training <pull|frames|eval|train|report|export> --help"""
 
 from __future__ import annotations
 
@@ -6,11 +6,11 @@ import argparse
 import importlib
 from pathlib import Path
 
-from training.common import WORKSPACE
+from ml.training.common import WORKSPACE
 
 
 def parser() -> argparse.ArgumentParser:
-    root = argparse.ArgumentParser(prog="python -m training", description=__doc__)
+    root = argparse.ArgumentParser(prog="python -m ml.training", description=__doc__)
     root.add_argument("--workspace", type=Path, default=WORKSPACE)
     steps = root.add_subparsers(dest="step", required=True)
 
@@ -66,7 +66,7 @@ def parser() -> argparse.ArgumentParser:
 def main() -> None:
     args = parser().parse_args()
     module = {"eval": "evaluate"}.get(args.step, args.step)
-    importlib.import_module(f"training.{module}").main(args)
+    importlib.import_module(f"ml.training.{module}").main(args)
 
 
 if __name__ == "__main__":
