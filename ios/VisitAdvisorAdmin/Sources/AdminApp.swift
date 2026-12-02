@@ -544,7 +544,22 @@ struct NewObjectView: View {
             DispatchQueue.main.async { fromLabel = filled }
             labelNote = found.confidence == "low" ? "Unsure reading – check every field." : "Filled from the label – check before saving."
         } catch {
-            labelNote = "Couldn't read the details (\(error.localizedDescription)). Fill in the fields."
+            // The server's AI couldn't help: fill what a simple reading finds.
+            let guess = LabelText.guess(text)
+            var filled: Set<String> = []
+            func fill(_ value: String?, _ target: inout String, _ key: String) {
+                guard let value, !value.isEmpty, target.isEmpty || target == "Unnamed object" else { return }
+                target = value
+                filled.insert(key)
+            }
+            fill(guess.name, &name, "name")
+            fill(guess.creator, &creator, "creator")
+            fill(guess.year, &year, "year")
+            DispatchQueue.main.async { fromLabel = filled }
+            let reason = (error as? AdminError)?.code.map { " (\($0))" } ?? ""
+            labelNote = filled.isEmpty
+                ? "Couldn't read the details\(reason). Fill in the fields."
+                : "Simple reading – the AI wasn't available\(reason). Check every field."
         }
     }
 
@@ -576,6 +591,37 @@ enum LabelText {
         let orientation = CGImagePropertyOrientation(image.imageOrientation)
         do { try VNImageRequestHandler(cgImage: cgImage, orientation: orientation).perform([request]) } catch { return "" }
         return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
+    }
+
+    /// Simple reading used when the server can't: a "by …" line is the maker,
+    /// a line with a year is the date, the first other line is the name.
+    static func guess(_ text: String) -> (name: String?, creator: String?, year: String?) {
+        let lines = text.split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        var name: String?, creator: String?, year: String?
+        let makerPrefixes = ["by ", "door ", "von ", "par ", "artist: ", "maker: "]
+        let yearPattern = #/(c\.\s?|ca\.\s?|circa\s)?\b(1[0-9]{3}|20[0-9]{2})(\s?[–-]\s?(1[0-9]{3}|20[0-9]{2}))?\b|\b[0-9]{1,2}(st|nd|rd|th)\s+century\b/#
+            .ignoresCase()
+        for line in lines {
+            let lower = line.lowercased()
+            if creator == nil, let prefix = makerPrefixes.first(where: { lower.hasPrefix($0) }) {
+                creator = String(line.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
+                if year == nil, let match = line.firstMatch(of: yearPattern) {
+                    year = String(line[match.range])
+                    creator = creator?.replacingOccurrences(of: year!, with: "").trimmingCharacters(in: CharacterSet(charactersIn: " ,()"))
+                }
+                continue
+            }
+            if year == nil, let match = line.firstMatch(of: yearPattern) {
+                year = String(line[match.range])
+                let rest = line.replacingOccurrences(of: year!, with: "").trimmingCharacters(in: CharacterSet(charactersIn: " ,()"))
+                if rest.count < 3 { continue }
+            }
+            let letters = line.filter(\.isLetter).count
+            if name == nil, letters >= 2, letters * 2 >= line.count { name = line }
+        }
+        return (name, creator?.isEmpty == true ? nil : creator, year)
     }
 }
 

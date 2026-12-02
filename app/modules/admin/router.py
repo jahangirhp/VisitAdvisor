@@ -625,18 +625,24 @@ async def prepare(
 class ContentAI:
     """The configured content AI: a source finder and a writer, plus clients."""
 
-    def __init__(self, provider: str, ai: Any, pages: Any, settings: Any) -> None:
-        from app.modules.knowledge.assist import GeminiJson, OpenAIJson
+    def __init__(
+        self, provider: str, ai: Any, pages: Any, settings: Any, backup: Any = None
+    ) -> None:
+        from app.modules.knowledge.assist import FallbackJson, GeminiJson, OpenAIJson
         from app.modules.knowledge.free import FreeResearcher, GeminiContentGenerator
         from app.modules.knowledge.provider import OpenAIContentGenerator
         from app.modules.knowledge.research import WebResearcher
 
-        self.ai, self.pages = ai, pages
+        self.ai, self.pages, self.backup = ai, pages, backup
         if provider == "gemini":
             model = settings.gemini_model
             self.researcher: Any = FreeResearcher(ai, model, pages)
             self.generator: Any = GeminiContentGenerator(ai, model)
             self.assist: Any = GeminiJson(ai, model)
+            if backup is not None:  # OpenAI key also set: short answers fall back
+                self.assist = FallbackJson(
+                    self.assist, OpenAIJson(backup, settings.llm_model)
+                )
         else:
             model = settings.llm_model
             self.researcher = WebResearcher(ai, model, pages)
@@ -649,6 +655,8 @@ class ContentAI:
     async def __aexit__(self, *_: object) -> None:
         await self.ai.aclose()
         await self.pages.aclose()
+        if self.backup is not None:
+            await self.backup.aclose()
 
 
 def content_ai(request: Request) -> ContentAI:
@@ -685,7 +693,16 @@ def content_ai(request: Request) -> ContentAI:
             timeout=120,
             headers={"x-goog-api-key": settings.gemini_api_key.get_secret_value()},
         )
-        return ContentAI("gemini", ai, pages, settings)
+        backup = None
+        if has(settings.openai_api_key):
+            backup = httpx.AsyncClient(
+                timeout=120,
+                headers={
+                    "Authorization": "Bearer "
+                    + settings.openai_api_key.get_secret_value()
+                },
+            )
+        return ContentAI("gemini", ai, pages, settings, backup)
     if not has(settings.openai_api_key):
         raise ApplicationError(
             "OPENAI_API_KEY_REQUIRED",

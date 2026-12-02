@@ -12,6 +12,7 @@ Only public web text and object names are sent, never visitor data.
 
 import asyncio
 import json
+import logging
 from typing import Any
 from urllib.parse import quote
 
@@ -41,6 +42,9 @@ WIKI_LANGUAGES = ("en", "nl", "de", "fr")
 WIKI_RESULTS = 2
 
 
+log = logging.getLogger("visitadvisor.ai")
+
+
 def inline_schema(schema: dict[str, Any]) -> dict[str, Any]:
     """Pydantic's schema with every $ref replaced by its definition."""
     defs = schema.get("$defs", {})
@@ -49,7 +53,13 @@ def inline_schema(schema: dict[str, Any]) -> dict[str, Any]:
         if isinstance(node, dict):
             if "$ref" in node:
                 return walk(defs[node["$ref"].rsplit("/", 1)[-1]])
-            return {k: walk(v) for k, v in node.items() if k not in ("$defs", "title")}
+            # "title" is dropped only as schema metadata (a string), never as a
+            # property name inside "properties" (e.g. Identification.title).
+            return {
+                k: walk(v)
+                for k, v in node.items()
+                if k != "$defs" and not (k == "title" and isinstance(v, str))
+            }
         if isinstance(node, list):
             return [walk(v) for v in node]
         return node
@@ -72,14 +82,18 @@ async def gemini_call(
         if response.status_code in (401, 403) or (
             response.status_code == 400 and "API_KEY_INVALID" in response.text
         ):
+            log.warning("gemini access denied: %s", response.status_code)
             raise GenerationFailure("PROVIDER_ACCESS_DENIED")
         if response.status_code == 429 or response.status_code >= 500:
             if attempt < tries - 1:
                 await asyncio.sleep(4 * (attempt + 1))
                 continue
             if response.status_code == 429:
+                log.warning("gemini quota exhausted: %s", response.text[:300])
                 raise GenerationFailure("PROVIDER_QUOTA_EXHAUSTED")
         if response.is_error:
+            # The body is Google's error text (no key in it): needed to diagnose.
+            log.warning("gemini %s: %s", response.status_code, response.text[:500])
             raise GenerationFailure("PROVIDER_REQUEST_FAILED")
         try:
             data = response.json()
