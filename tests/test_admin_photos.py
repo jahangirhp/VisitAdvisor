@@ -1544,3 +1544,33 @@ def test_venue_delete_needs_typed_name_and_records_who_deleted(setup):
     log = client.get("/api/v1/admin/venue-deletions", headers=HEADERS).json()
     assert [(r["name"], r["deleted_by"]) for r in log] == [("Museum", "Joan")]
     assert client.post(delete, headers=HEADERS, json=body).status_code == 404
+
+
+def test_photo_thumbnail_and_inventory_details_for_staff_lists(setup):
+    import io
+
+    from PIL import Image
+
+    from app.modules.admin.router import shrink_jpeg
+
+    client, _, db, *_ = setup
+    photo_id = upload(client).json()["id"]
+    small = client.get(PATH + f"/photos/{photo_id}?max_side=64", headers=HEADERS)
+    assert small.status_code == 200 and small.headers["content-type"] == "image/jpeg"
+    assert (
+        client.get(
+            PATH + f"/photos/{photo_id}?max_side=10", headers=HEADERS
+        ).status_code
+        == 422
+    )
+    stream = io.BytesIO()
+    Image.new("RGB", (800, 400), "blue").save(stream, "JPEG")
+    with Image.open(io.BytesIO(shrink_jpeg(stream.getvalue(), 200))) as thumb:
+        assert thumb.size == (200, 100)
+    db["objects"].rows[0]["creator"] = "Joan"
+    db["objects"].rows[0]["year"] = 1992
+    row = client.get(
+        f"/api/v1/admin/venues/{LOCATION}/objects", headers=HEADERS
+    ).json()["objects"][0]
+    assert (row["creator"], row["year"]) == ("Joan", "1992")
+    assert row["first_photo_id"] == photo_id
