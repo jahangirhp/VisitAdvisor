@@ -1,4 +1,4 @@
-"""python -m training <pull|frames|eval|train|export> --help"""
+"""python -m training <pull|frames|eval|train|report|export> --help"""
 
 from __future__ import annotations
 
@@ -52,6 +52,9 @@ def parser() -> argparse.ArgumentParser:
     train.add_argument("--device", default="")
     train.add_argument("--skip-eval", action="store_true", help="no test venue yet")
     train.add_argument("--download", action="store_true")
+
+    report = steps.add_parser("report", help="before/after report for a run")
+    report.add_argument("run", type=Path)
 
     export = steps.add_parser("export", help="merged weights + ONNX for a run")
     export.add_argument("run", type=Path)

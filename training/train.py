@@ -208,8 +208,13 @@ def train(args: Any, encoder: Encoder | None = None) -> Path:
         save_json(run / "history.json", {"baseline": baseline, "epochs": history})
     if not (run / "adapter").exists():
         print("No epoch beat the base model on the test venue; nothing to export.")
-    print(f"Run folder: {run}")
     (run / "objects.json").write_text(json.dumps(index))
+    if not args.skip_eval:
+        from training.report import render
+
+        (run / "report.html").write_text(render(run))
+        print(f"Before/after report: {run / 'report.html'}")
+    print(f"Run folder: {run}")
     return run
 
 

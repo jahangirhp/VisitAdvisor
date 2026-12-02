@@ -6,5 +6,6 @@ Steps, each one command (see training/README.md):
     python -m training frames    # sharp, de-duplicated frames per clip
     python -m training eval      # score a model on the held-out (test) venue
     python -m training train     # LoRA fine-tune on the training venues
+    python -m training report    # before/after comparison (report.html)
     python -m training export    # merged weights, ONNX and Core ML
 """

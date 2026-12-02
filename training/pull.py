@@ -70,9 +70,7 @@ Downloader = Callable[[str, Path], None]  # (bucket path, local file)
 
 
 def gcs_downloader(bucket_name: str) -> Downloader:
-    from google.cloud import (
-        storage,  # type: ignore[import-untyped,import-not-found,attr-defined,unused-ignore]
-    )
+    from google.cloud import storage  # type: ignore  # optional, untyped
 
     bucket = storage.Client().bucket(bucket_name)
 

@@ -87,6 +87,11 @@ def score(
             (labels[i], predicted[i]) for i in known if predicted[i] != labels[i]
         )
         result["confusions"] = [[a, b, n] for (a, b), n in confusions.most_common(10)]
+        per_object: dict[str, list[int]] = defaultdict(lambda: [0, 0])
+        for i in known:
+            per_object[labels[i]][0] += int(predicted[i] == labels[i])
+            per_object[labels[i]][1] += 1
+        result["objects"] = {k: v for k, v in sorted(per_object.items())}
     if background:
         result["background_accepted"] = float(np.mean([decided[i] for i in background]))
     return result
@@ -133,6 +138,12 @@ def evaluate(
             [names.get(a, a), names.get(b, b), n]
             for a, b, n in result.get("confusions", [])
         ]
+        result["objects"] = {
+            names.get(k, k): v for k, v in result.get("objects", {}).items()
+        }
+        result["name"] = next(
+            (v["name"] for v in venues(workspace) if v["id"] == venue_id), venue_id
+        )
         for device_name in ("glasses", "phone"):
             subset = [i for i, f in enumerate(queries) if f.device == device_name]
             result[f"{device_name}_frames"] = len(subset)

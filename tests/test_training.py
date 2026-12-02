@@ -299,8 +299,75 @@ def test_training_scores_the_test_venue_and_keeps_only_improvements(
         key.startswith("train")
         for key in json.loads((run / "objects.json").read_text())
     )
+    assert "Fine-tuning report" in (run / "report.html").read_text()
 
 
 def test_frame_background_flag() -> None:
     assert Frame("p", "v", "train", "clip", "").background
     assert not Frame("p", "v", "train", "clip", "o").background
+
+
+def history_run(tmp_path: Path, after: dict | None) -> Path:
+    before = {
+        "name": "Test venue",
+        "frames": 100,
+        "clips": 10,
+        "top1": 0.7,
+        "top5": 0.85,
+        "clip_top1": 0.8,
+        "decided": 0.6,
+        "wrong_decided": 0.06,
+        "background_accepted": 0.04,
+        "objects": {"Vase": [14, 20], "Jug": [18, 20]},
+        "confusions": [["Vase", "Jug", 6]],
+    }
+    epochs = [
+        {
+            "epoch": 1,
+            "loss": 1.0,
+            "test": {"v": after or before},
+            "saved": after is not None,
+        }
+    ]
+    run = tmp_path / "run"
+    run.mkdir()
+    (run / "history.json").write_text(
+        json.dumps({"baseline": {"v": before}, "epochs": epochs})
+    )
+    return run
+
+
+def test_report_says_ship_when_wrong_answers_drop(tmp_path: Path) -> None:
+    from training.report import render, text_summary
+
+    after = {
+        "name": "Test venue",
+        "top1": 0.82,
+        "top5": 0.95,
+        "clip_top1": 0.9,
+        "decided": 0.7,
+        "wrong_decided": 0.03,
+        "background_accepted": 0.03,
+        "objects": {"Vase": [19, 20], "Jug": [18, 20]},
+        "confusions": [],
+    }
+    run = history_run(tmp_path, after)
+    page = render(run)
+    assert 'class="verdict ship"' in page
+    assert "Vase" in page and "70% → 95%" in page  # object that got better
+    assert "−3.0 pts" in page  # wrong announcements change
+    assert "Worth shipping" in text_summary(run)
+
+
+def test_report_says_keep_when_nothing_improved(tmp_path: Path) -> None:
+    from training.report import render
+
+    assert 'class="verdict keep"' in render(history_run(tmp_path, None))
+
+
+def test_report_flags_more_wrong_answers(tmp_path: Path) -> None:
+    from training.report import verdict
+
+    before = {"wrong_decided": 0.05, "clip_top1": 0.8}
+    assert verdict(before, {"wrong_decided": 0.07, "clip_top1": 0.85})[0] == "keep"
+    assert verdict(before, {"wrong_decided": 0.05, "clip_top1": 0.85})[0] == "mixed"
