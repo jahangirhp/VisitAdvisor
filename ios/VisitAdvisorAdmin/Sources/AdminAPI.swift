@@ -298,8 +298,10 @@ struct AdminAPI: Sendable {
         try await get("venues/\(venue)/objects/\(object)")
     }
 
-    func createObject(venue: String, name: String, type: String, year: String?, description: String?) async throws -> CreatedObject {
+    func createObject(venue: String, name: String, type: String, creator: String? = nil, year: String?,
+                      description: String?) async throws -> CreatedObject {
         var body: [String: String] = ["name": name, "type": type]
+        if let creator, !creator.isEmpty { body["creator"] = creator }
         if let year, !year.isEmpty { body["year"] = year }
         if let description, !description.isEmpty { body["description"] = description }
         var request = URLRequest(url: adminURL("venues/\(venue)/objects"))
@@ -307,6 +309,42 @@ struct AdminAPI: Sendable {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONEncoder().encode(body)
         return try JSONDecoder().decode(CreatedObject.self, from: try await send(request))
+    }
+
+    /// Suggested object details from a label's text (read on the phone).
+    struct LabelSuggestion: Decodable {
+        let name: String?
+        let creator: String?
+        let year: String?
+        let type: String
+        let description: String?
+        let confidence: String
+    }
+
+    func readLabel(venue: String, text: String) async throws -> LabelSuggestion {
+        var request = URLRequest(url: adminURL("venues/\(venue)/label/read"))
+        request.httpMethod = "POST"
+        request.timeoutInterval = 60
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(["text": String(text.prefix(4000))])
+        do {
+            return try JSONDecoder().decode(LabelSuggestion.self, from: try await send(request))
+        } catch let failure as AdminError where failure.status == 404 && failure.code == "HTTP_ERROR" {
+            throw AdminError.server(code: "NOT_DEPLOYED", message: "The server can't read labels yet. Deploy the latest server code first.", status: 404)
+        }
+    }
+
+    /// The object's label photo and text (never used for recognition).
+    func saveLabel(venue: String, object: String, jpeg: Data, text: String) async throws {
+        var form = MultipartForm()
+        form.add(field: "text", String(text.prefix(4000)))
+        form.add(file: "image", filename: "label.jpg", type: "image/jpeg", data: jpeg)
+        var request = URLRequest(url: adminURL("venues/\(venue)/objects/\(object)/label"))
+        request.httpMethod = "PUT"
+        request.timeoutInterval = 60
+        request.setValue(form.contentType, forHTTPHeaderField: "Content-Type")
+        request.httpBody = form.finished
+        _ = try await send(request)
     }
 
     func deleteObject(venue: String, object: String) async throws {

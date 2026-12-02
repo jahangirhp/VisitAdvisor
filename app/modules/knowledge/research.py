@@ -54,13 +54,18 @@ class Candidate:
 
 
 def describe(obj: dict[str, Any], venue: dict[str, Any] | None) -> str:
-    parts = [f"Object: {obj['name']}", f"Type: {obj.get('type', 'object')}"]
+    from app.modules.knowledge.label import is_placeholder
+
+    name = "(name not known yet)" if is_placeholder(obj["name"]) else obj["name"]
+    parts = [f"Object: {name}", f"Type: {obj.get('type', 'object')}"]
     if obj.get("creator"):
         parts.append(f"Maker: {obj['creator']}")
     if obj.get("year"):
         parts.append(f"Date: {obj['year']}")
     if obj.get("description"):
         parts.append(f"Notes: {str(obj['description'])[:500]}")
+    if obj.get("label_text"):
+        parts.append(f"Museum label: {str(obj['label_text'])[:800]}")
     if venue:
         place = ", ".join(
             str(v) for v in (venue.get("city"), venue.get("country")) if v
@@ -201,8 +206,10 @@ def page_text(html: str) -> tuple[str, list[str]]:
 def keywords(obj: dict[str, Any]) -> set[str]:
     words: set[str] = set()
     found = (obj.get("content_identification") or {}).get("result") or {}
+    from app.modules.knowledge.label import is_placeholder
+
     for value in (
-        obj.get("name"),
+        None if is_placeholder(obj.get("name")) else obj.get("name"),
         obj.get("creator"),
         found.get("title"),
         found.get("maker"),

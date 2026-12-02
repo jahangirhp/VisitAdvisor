@@ -17,6 +17,14 @@ PAGE = """<html><head><title>Santa train | Toy Museum</title>
 
 
 ASSIST_ANSWERS = {
+    "labelfields": {
+        "name": "Santa  train",
+        "creator": "Märklin",
+        "year": "c. 1925",
+        "type": "artifact",
+        "description": "Tin clockwork toy.",
+        "confidence": "high",
+    },
     "identification": {
         "title": "Santa train",
         "maker": "Märklin",
@@ -625,3 +633,38 @@ def test_translate_and_approve_together(content):
         CONTENT + "/translate", headers=HEADERS, json={"approve": True}
     ).json()
     assert {t["status"] for t in state["translations"].values()} == {"approved"}
+
+
+def test_label_read_and_save(content):
+    from tests.test_admin_photos import LOCATION, jpeg
+
+    client, db, calls = content
+    db["admin_label_photos"] = type(db["objects"])([])
+    read = client.post(
+        f"/api/v1/admin/venues/{LOCATION}/label/read",
+        headers=HEADERS,
+        json={"text": "SANTA TRAIN\nMärklin, c. 1925\nInv. 1234"},
+    ).json()
+    assert read["name"] == "Santa train" and read["type"] == "artifact"
+    assert "SANTA TRAIN" in calls[-1]["input"][0]["content"][0]["text"]
+
+    response = client.put(
+        CONTENT.removesuffix("/content") + "/label",
+        headers=HEADERS,
+        data={"text": "SANTA TRAIN  Märklin, c. 1925"},
+        files={"image": ("label.jpg", jpeg(), "image/jpeg")},
+    )
+    assert response.status_code == 204
+    assert db["objects"].rows[0]["label_text"] == "SANTA TRAIN Märklin, c. 1925"
+    assert db["admin_label_photos"].rows[0]["text"] == "SANTA TRAIN Märklin, c. 1925"
+    photo = client.get(CONTENT.removesuffix("/content") + "/label", headers=HEADERS)
+    assert photo.status_code == 200 and photo.content.startswith(b"\xff\xd8")
+
+
+def test_placeholder_name_is_not_searched():
+    from app.modules.knowledge.research import describe, keywords
+
+    obj = {"name": "Unnamed object 3", "type": "sculpture", "label_text": "Bronze head"}
+    text = describe(obj, None)
+    assert "name not known" in text and "Museum label: Bronze head" in text
+    assert keywords(obj) == set()

@@ -163,7 +163,13 @@ class FreeResearcher(WebResearcher):
         super().__init__(http, model, fetcher)  # type: ignore[arg-type]
 
     async def wikipedia(self, obj: dict[str, Any]) -> list[tuple[str, str]]:
-        name = str(obj.get("name") or "").strip()
+        from app.modules.knowledge.label import is_placeholder
+
+        name = (
+            ""
+            if is_placeholder(obj.get("name"))
+            else str(obj.get("name") or "").strip()
+        )
         creator = str(obj.get("creator") or "").strip()
         queries = [f"{name} {creator}".strip(), name] if creator else [name]
         seen = (obj.get("content_identification") or {}).get("result") or {}
@@ -172,7 +178,7 @@ class FreeResearcher(WebResearcher):
                 str(v) for v in (seen.get("title"), seen.get("maker")) if v
             ).strip()
             queries = [q for q in (title, *queries) if q]
-        queries = list(dict.fromkeys(queries))
+        queries = list(dict.fromkeys(q for q in queries if q))
         found: dict[str, str] = {}
         for language in WIKI_LANGUAGES:
             for query in queries:

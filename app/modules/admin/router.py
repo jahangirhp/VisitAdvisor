@@ -717,6 +717,7 @@ class ContentEdit(BaseModel):
     facts: list[NonBlank] | None = Field(default=None, max_length=5)
 
 
+MAX_LABEL_IMAGE_BYTES = 12_000_000
 ContentPath = "/venues/{location_id}/objects/{object_id}/content"
 
 
@@ -755,6 +756,94 @@ async def write_content_with_ai(
             ai.generator,
             ai.assist,
         )
+
+
+class LabelText(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    text: NonBlank = Field(max_length=4000)
+
+
+@router.post("/venues/{location_id}/label/read")
+async def read_label_text(
+    location_id: str, body: LabelText, request: Request, database: Database
+) -> dict[str, Any]:
+    """Suggested object details from a label's text (read on the phone)."""
+    from app.modules.knowledge.label import read_label
+    from app.modules.knowledge.provider import GenerationFailure
+
+    location_id = validate_id(location_id)
+    if not await database["locations"].find_one({"_id": ObjectId(location_id)}):
+        raise ApplicationError("LOCATION_NOT_FOUND", "Venue not found.", 404)
+    async with content_ai(request) as ai:
+        try:
+            return await read_label(ai.assist, body.text)
+        except GenerationFailure as failure:
+            raise ApplicationError(
+                str(failure), "Reading the label failed; fill in the fields.", 502
+            ) from None
+
+
+@router.put("/venues/{location_id}/objects/{object_id}/label", status_code=204)
+async def save_label(
+    location_id: str,
+    object_id: str,
+    database: Database,
+    text: Annotated[str, Form(max_length=4000)] = "",
+    image: Annotated[UploadFile | None, File()] = None,
+) -> Response:
+    """The object's label photo and its text. The photo is never used for
+    recognition; the text helps the visitor app match labels and the AI search."""
+    from datetime import UTC, datetime
+
+    from app.modules.recognition.images import prepare_image
+
+    location_id, object_id = validate_id(location_id), validate_id(object_id)
+    obj = await database["objects"].find_one(
+        {"_id": ObjectId(object_id), "location_id": location_id}, {"_id": 1}
+    )
+    if obj is None:
+        raise ApplicationError(
+            "OBJECT_NOT_FOUND", "Object not found in this venue.", 404
+        )
+    label = " ".join(text.split())[:800] or None
+    if image is not None:
+        data = await image.read(MAX_LABEL_IMAGE_BYTES + 1)
+        await image.close()
+        if len(data) > MAX_LABEL_IMAGE_BYTES:
+            raise ApplicationError(
+                "IMAGE_TOO_LARGE", "The label photo is too large.", 413
+            )
+        clean = await asyncio.to_thread(prepare_image, data, image.content_type)
+        photos = database["admin_label_photos"]
+        await photos.delete_one({"location_id": location_id, "object_id": object_id})
+        await photos.insert_one(
+            {
+                "location_id": location_id,
+                "object_id": object_id,
+                "data": clean,
+                "content_type": "image/jpeg",
+                "text": label,
+                "created_at": datetime.now(UTC),
+            }
+        )
+    await database["objects"].update_one(
+        {"_id": obj["_id"]}, {"$set": {"label_text": label}}
+    )
+    return Response(status_code=204)
+
+
+@router.get("/venues/{location_id}/objects/{object_id}/label")
+async def label_photo(location_id: str, object_id: str, database: Database) -> Response:
+    row = await database["admin_label_photos"].find_one(
+        {"location_id": validate_id(location_id), "object_id": validate_id(object_id)}
+    )
+    if row is None:
+        raise ApplicationError("LABEL_NOT_FOUND", "No label photo.", 404)
+    return Response(
+        bytes(row["data"]),
+        media_type="image/jpeg",
+        headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
+    )
 
 
 @router.post(ContentPath + "/candidates/{candidate_id}")

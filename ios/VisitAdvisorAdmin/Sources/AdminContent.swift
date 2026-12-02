@@ -173,6 +173,8 @@ struct ObjectContentSections: View {
     let venueID: String
     let objectID: String
     @Binding var state: ContentState?
+    /// Fills empty object details (or an "Unnamed object") from the photo reading.
+    var useDetails: ((ContentState.Identification.Result) -> Void)? = nil
     @State private var working: String?
     @State private var error: String?
     @State private var translateError: String?
@@ -439,6 +441,11 @@ struct ObjectContentSections: View {
                 }
                 if parts.isEmpty && result.labelText == nil {
                     Text("Nothing recognised; the name is used.").font(.caption2).foregroundStyle(.secondary)
+                }
+                if let useDetails, result.title != nil || result.maker != nil || result.date != nil {
+                    Button("Use for empty details (name, maker, year)") { useDetails(result) }
+                        .font(.caption)
+                        .buttonStyle(.bordered)
                 }
             }
         } else if state?.identification?.status == "failed" {

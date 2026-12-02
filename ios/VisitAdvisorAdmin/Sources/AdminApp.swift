@@ -1,4 +1,6 @@
 import SwiftUI
+import UIKit
+import Vision
 
 @main
 struct VisitAdvisorAdminApp: App {
@@ -392,6 +394,7 @@ struct NewObjectView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
     @State private var type = "sculpture"
+    @State private var creator = ""
     @State private var year = ""
     @State private var description = ""
     @State private var saving = false
@@ -399,11 +402,53 @@ struct NewObjectView: View {
     @State private var created: CreatedObject?
     @AppStorage("admin.newObjectAI") private var writeWithAI = true
 
+    // The label: photographed, read on the phone, structured by the server's AI.
+    @State private var takingLabel = false
+    @State private var labelImage: UIImage?
+    @State private var labelText = ""
+    @State private var readingLabel = false
+    @State private var labelNote: String?
+    /// Fields filled from the label, shown with "from label – check".
+    @State private var fromLabel: Set<String> = []
+
     var body: some View {
         NavigationStack {
             Form {
-                TextField("Name", text: $name)
                 Section {
+                    if let labelImage {
+                        HStack(alignment: .top, spacing: 12) {
+                            Image(uiImage: labelImage).resizable().scaledToFill()
+                                .frame(width: 64, height: 64).clipShape(RoundedRectangle(cornerRadius: 8))
+                            VStack(alignment: .leading, spacing: 4) {
+                                if readingLabel {
+                                    HStack { ProgressView(); Text("Reading the label…").font(.caption) }
+                                } else if let labelNote {
+                                    Text(labelNote).font(.caption).foregroundStyle(.secondary)
+                                }
+                                if !labelText.isEmpty {
+                                    Text(labelText).font(.caption2).foregroundStyle(.secondary).lineLimit(3)
+                                }
+                            }
+                        }
+                    }
+                    Button {
+                        takingLabel = true
+                    } label: {
+                        Label(labelImage == nil ? "Photograph the label" : "Photograph the label again",
+                              systemImage: "text.viewfinder")
+                    }
+                    .disabled(readingLabel)
+                } header: {
+                    Text("Label")
+                } footer: {
+                    Text("Start here: the name, maker, year and type are filled in from the label. Check them before saving.")
+                }
+                Section {
+                    field("Name", text: $name, key: "name")
+                    if name.isEmpty {
+                        Button("Name unknown – fill in later") { name = "Unnamed object" }
+                            .font(.caption)
+                    }
                     Picker("Type", selection: $type) {
                         ForEach(ObjectKind.allCases) { kind in
                             Section(kind.title) {
@@ -411,17 +456,17 @@ struct NewObjectView: View {
                             }
                         }
                     }
+                    if fromLabel.contains("type") { checkNote }
+                    field("Creator", text: $creator, key: "creator")
+                    field("Year or period", text: $year, key: "year")
+                    field("Short description (your own notes)", text: $description, key: "description", long: true)
                 } footer: {
-                    Text(ObjectKind.of(type).help)
-                }
-                Section("Optional") {
-                    TextField("Year or period", text: $year)
-                    TextField("Short description (your own notes)", text: $description, axis: .vertical).lineLimit(3...6)
+                    Text(ObjectKind.of(type).help + (name == "Unnamed object" ? " Without a name, AI suggests one from the photos on the object page." : ""))
                 }
                 Section {
                     Toggle(isOn: $writeWithAI) { Label("Write content with AI", systemImage: "sparkles") }
                 } footer: {
-                    Text("After the photos, AI reads the label in the photo, finds web pages about this object and drafts the visitor text. You approve it on the object page.")
+                    Text("After the photos, AI uses the label, finds web pages about this object and drafts the visitor text. You approve it on the object page.")
                 }
                 if let error { Text(error).foregroundStyle(.red) }
             }
@@ -430,8 +475,15 @@ struct NewObjectView: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Create & photograph") { Task { await create() } }
-                        .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || saving)
+                        .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || saving || readingLabel)
                 }
+            }
+            .fullScreenCover(isPresented: $takingLabel) {
+                LabelCamera { image in
+                    takingLabel = false
+                    if let image { Task { await read(image) } }
+                }
+                .ignoresSafeArea()
             }
             .navigationDestination(item: $created) { object in
                 CaptureView(api: api, venue: venue, objectID: object.id, objectType: object.type,
@@ -448,14 +500,128 @@ struct NewObjectView: View {
         }
     }
 
+    private var checkNote: some View {
+        Text("from label – check").font(.caption2).foregroundStyle(.orange)
+    }
+
+    @ViewBuilder private func field(_ title: String, text: Binding<String>, key: String, long: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            if long {
+                TextField(title, text: text, axis: .vertical).lineLimit(3...6)
+            } else {
+                TextField(title, text: text)
+            }
+            if fromLabel.contains(key) { checkNote }
+        }
+        .onChange(of: text.wrappedValue) { _ = fromLabel.remove(key) }
+    }
+
+    /// Reads the label on the phone (Apple Vision, offline), then asks the server
+    /// to turn the text into fields. Fields already typed by staff are kept.
+    private func read(_ image: UIImage) async {
+        labelImage = image
+        readingLabel = true
+        labelNote = nil
+        defer { readingLabel = false }
+        let text = await Task.detached(priority: .userInitiated) { LabelText.recognize(in: image) }.value
+        labelText = text
+        guard !text.isEmpty else {
+            labelNote = "No text found. Try again closer, or fill in the fields."
+            return
+        }
+        do {
+            let found = try await api.readLabel(venue: venue.id, text: text)
+            var filled: Set<String> = []
+            func fill(_ value: String?, _ target: inout String, _ key: String) {
+                guard let value, !value.isEmpty, target.isEmpty || fromLabel.contains(key) || target == "Unnamed object" else { return }
+                target = value
+                filled.insert(key)
+            }
+            fill(found.name, &name, "name")
+            fill(found.creator, &creator, "creator")
+            fill(found.year, &year, "year")
+            fill(found.description, &description, "description")
+            if ObjectKind.allCases.contains(where: { $0.types.contains { $0.value == found.type } }), found.type != "other" {
+                type = found.type
+                filled.insert("type")
+            }
+            // Set after filling: editing a field afterwards clears its note.
+            DispatchQueue.main.async { fromLabel = filled }
+            labelNote = found.confidence == "low" ? "Unsure reading – check every field." : "Filled from the label – check before saving."
+        } catch {
+            labelNote = "Couldn't read the details (\(error.localizedDescription)). Fill in the fields."
+        }
+    }
+
     private func create() async {
         saving = true
         defer { saving = false }
         do {
-            created = try await api.createObject(venue: venue.id, name: name.trimmingCharacters(in: .whitespaces), type: type,
-                                                 year: year.trimmingCharacters(in: .whitespaces),
-                                                 description: description.trimmingCharacters(in: .whitespaces))
+            let object = try await api.createObject(venue: venue.id, name: name.trimmingCharacters(in: .whitespaces), type: type,
+                                                    creator: creator.trimmingCharacters(in: .whitespaces),
+                                                    year: year.trimmingCharacters(in: .whitespaces),
+                                                    description: description.trimmingCharacters(in: .whitespaces))
+            if let labelImage, let jpeg = labelImage.jpegData(compressionQuality: 0.8) {
+                // Kept for the label text; never used as a recognition photo.
+                try? await api.saveLabel(venue: venue.id, object: object.id, jpeg: jpeg, text: labelText)
+            }
+            created = object
         } catch { self.error = error.localizedDescription }
+    }
+}
+
+/// On-device text recognition for labels (Apple Vision, offline).
+enum LabelText {
+    static func recognize(in image: UIImage) -> String {
+        guard let cgImage = image.cgImage else { return "" }
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.usesLanguageCorrection = true
+        request.recognitionLanguages = ["en-US", "nl-NL", "de-DE", "fr-FR"]
+        let orientation = CGImagePropertyOrientation(image.imageOrientation)
+        do { try VNImageRequestHandler(cgImage: cgImage, orientation: orientation).perform([request]) } catch { return "" }
+        return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
+    }
+}
+
+extension CGImagePropertyOrientation {
+    init(_ orientation: UIImage.Orientation) {
+        switch orientation {
+        case .up: self = .up
+        case .down: self = .down
+        case .left: self = .left
+        case .right: self = .right
+        case .upMirrored: self = .upMirrored
+        case .downMirrored: self = .downMirrored
+        case .leftMirrored: self = .leftMirrored
+        case .rightMirrored: self = .rightMirrored
+        @unknown default: self = .up
+        }
+    }
+}
+
+/// The system camera for one label photo.
+struct LabelCamera: UIViewControllerRepresentable {
+    let done: (UIImage?) -> Void
+
+    func makeUIViewController(context: Context) -> UIImagePickerController {
+        let picker = UIImagePickerController()
+        picker.sourceType = UIImagePickerController.isSourceTypeAvailable(.camera) ? .camera : .photoLibrary
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ controller: UIImagePickerController, context: Context) {}
+    func makeCoordinator() -> Coordinator { Coordinator(done: done) }
+
+    final class Coordinator: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
+        let done: (UIImage?) -> Void
+        init(done: @escaping (UIImage?) -> Void) { self.done = done }
+        func imagePickerController(_ picker: UIImagePickerController,
+                                   didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
+            done(info[.originalImage] as? UIImage)
+        }
+        func imagePickerControllerDidCancel(_ picker: UIImagePickerController) { done(nil) }
     }
 }
 
@@ -490,7 +656,7 @@ struct ObjectDetailView: View {
                         set: { enabled in Task { await setObjectEnabled(enabled) } }))
                 }
                 ObjectDetailsFields(api: api, venueID: venue.id, detail: detail) { Task { await load() } }
-                    .id(detail.id)
+                    .id("\(detail.id)|\(detail.name)|\(detail.creator ?? "")|\(detail.year ?? "")")
                 Section {
                     HStack {
                         Spacer()
@@ -526,7 +692,9 @@ struct ObjectDetailView: View {
                                       delete: { deletingPhoto = photo })
                     }
                 }
-                ObjectContentSections(api: api, venueID: venue.id, objectID: objectID, state: $content)
+                ObjectContentSections(api: api, venueID: venue.id, objectID: objectID, state: $content) { found in
+                    Task { await useDetails(found) }
+                }
                 Section {
                     Button { capturing = true } label: { Label("Add photos", systemImage: "camera") }
                     NavigationLink {
@@ -565,6 +733,21 @@ struct ObjectDetailView: View {
         }
         .task { await load() }
         .refreshable { await load() }
+    }
+
+    /// The photo reading's title, maker and date fill only details that are
+    /// empty, or a name still "Unnamed object"; staff wording is never replaced.
+    private func useDetails(_ found: ContentState.Identification.Result) async {
+        guard let detail else { return }
+        let unnamed = detail.name.lowercased().hasPrefix("unnamed object")
+        let name = unnamed ? (found.title ?? detail.name) : detail.name
+        let creator = (detail.creator ?? "").isEmpty ? (found.maker ?? "") : detail.creator ?? ""
+        let year = (detail.year ?? "").isEmpty ? (found.date ?? "") : detail.year ?? ""
+        do {
+            try await api.editObject(venue: venue.id, object: objectID, name: name, type: detail.type,
+                                     description: detail.description ?? "", creator: creator, year: year)
+            await load()
+        } catch { self.error = error.localizedDescription }
     }
 
     private func load() async {

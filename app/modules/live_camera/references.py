@@ -140,6 +140,7 @@ class AtlasCameraReferences:
                         "object_topics",
                         "content_identification",
                         "translations",
+                        "label_text",
                     )
                 },
             )
@@ -154,6 +155,11 @@ class AtlasCameraReferences:
         self.labels = {}
         for item in objects:
             seen = item.pop("content_identification", None) or {}
+            own = item.pop("label_text", None)
+            if isinstance(own, str) and own.strip():
+                # Read from the label photo by staff: better than the AI's reading.
+                self.labels[str(item["_id"])] = own.strip()[:800]
+                continue
             text = (
                 (seen.get("result") or {}) if seen.get("status") == "done" else {}
             ).get("label_text")
