@@ -11,9 +11,11 @@ import VisitAdvisorKit
 /// uploaded to VisitAdvisor's private storage.
 @main
 struct VACaptureApp: App {
+    @UIApplicationDelegateAdaptor(CaptureAppDelegate.self) private var appDelegate
+    @Environment(\.scenePhase) private var scenePhase
     @StateObject private var glasses: GlassesLink
     @StateObject private var session = CaptureSession()
-    @StateObject private var uploads = UploadQueue()
+    @StateObject private var uploads = UploadQueue.shared
 
     init() {
         do { try Wearables.configure() } catch { NSLog("[VA Capture] Wearables.configure failed: \(error)") }
@@ -34,6 +36,7 @@ struct VACaptureApp: App {
             .environmentObject(uploads)
             .onOpenURL { _ = glasses.handle(url: $0) }
             .task(id: session.api != nil) { if let api = session.api { uploads.start(api: api) } }
+            .onChange(of: scenePhase) { _, phase in if phase == .active { uploads.kick() } }
         }
     }
 }
@@ -215,118 +218,6 @@ struct UnlockScreen: View {
     }
 }
 
-// MARK: - Clips waiting to upload
-
-/// A recorded clip and its label, kept on the phone until it is uploaded.
-struct PendingClip: Codable, Identifiable, Hashable {
-    struct Metadata: Codable, Hashable {
-        var kind: String          // "object" | "background"
-        var objectID: String?
-        var slot: String          // A, B, C or X
-        var device: String        // "glasses" | "phone"
-        var recordedAt: Date
-        var durationS: Double
-        var width: Int?
-        var height: Int?
-        var fps: Double?
-        var recognisedID: String?
-        var recognisedScore: Double?
-        var recorder: String?
-        enum CodingKeys: String, CodingKey {
-            case kind, slot, device, width, height, fps, recorder
-            case objectID = "object_id", recordedAt = "recorded_at", durationS = "duration_s"
-            case recognisedID = "recognised_id", recognisedScore = "recognised_score"
-        }
-    }
-    let id: UUID
-    let venueID: String
-    let file: String  // name in the clips folder
-    let metadata: Metadata
-}
-
-@MainActor
-final class UploadQueue: ObservableObject {
-    @Published private(set) var pending: [PendingClip] = []
-    @Published private(set) var current: String?
-    @Published var error: String?
-    @Published var wifiOnly = UserDefaults.standard.object(forKey: "capture.wifiOnly") as? Bool ?? true {
-        didSet { UserDefaults.standard.set(wifiOnly, forKey: "capture.wifiOnly") }
-    }
-    private var api: CaptureAPI?
-    private var worker: Task<Void, Never>?
-
-    static let folder: URL = {
-        let url = (try? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
-                                                appropriateFor: nil, create: true))!
-            .appending(path: "clips", directoryHint: .isDirectory)
-        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-        return url
-    }()
-    private var listURL: URL { Self.folder.appending(path: "pending.json") }
-
-    init() {
-        if let data = try? Data(contentsOf: listURL) {
-            let decoder = JSONDecoder()
-            decoder.dateDecodingStrategy = .iso8601
-            pending = (try? decoder.decode([PendingClip].self, from: data)) ?? []
-        }
-    }
-
-    private func save() {
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        try? encoder.encode(pending).write(to: listURL, options: .atomic)
-    }
-
-    func start(api: CaptureAPI) {
-        self.api = api
-        kick()
-    }
-
-    func add(_ clip: PendingClip) {
-        pending.append(clip)
-        save()
-        kick()
-    }
-
-    /// Uploads one clip after another; a failure stops the run until the next kick.
-    func kick() {
-        guard worker == nil, api != nil, !pending.isEmpty else { return }
-        worker = Task {
-            while let clip = pending.first, let api {
-                current = clip.id.uuidString
-                do {
-                    try await upload(clip, api: api)
-                    try? FileManager.default.removeItem(at: Self.folder.appending(path: clip.file))
-                    pending.removeAll { $0.id == clip.id }
-                    save()
-                    error = nil
-                } catch {
-                    self.error = "Upload paused: \(error.localizedDescription)"
-                    break
-                }
-            }
-            current = nil
-            worker = nil
-        }
-    }
-
-    private func upload(_ clip: PendingClip, api: CaptureAPI) async throws {
-        let started = try await api.startClip(venue: clip.venueID, clip.metadata)
-        var request = URLRequest(url: started.uploadURL)
-        request.httpMethod = "PUT"
-        request.setValue("video/mp4", forHTTPHeaderField: "Content-Type")
-        request.allowsCellularAccess = !wifiOnly
-        request.allowsExpensiveNetworkAccess = !wifiOnly
-        request.timeoutInterval = 300
-        let (_, response) = try await URLSession.shared.upload(for: request, fromFile: Self.folder.appending(path: clip.file))
-        guard let status = (response as? HTTPURLResponse)?.statusCode, (200..<300).contains(status) else {
-            throw CaptureAPI.Failure(code: "UPLOAD", message: "The storage refused the clip.")
-        }
-        try await api.completeClip(started.clipID)
-    }
-}
-
 // MARK: - Venues
 
 struct VenuesScreen: View {
@@ -340,7 +231,7 @@ struct VenuesScreen: View {
         NavigationStack {
             List {
                 if let error { Text(error).foregroundStyle(.red) }
-                UploadStatusRow()
+                OnThisPhoneSection()
                 Section("Venues") {
                     ForEach(venues) { venue in
                         NavigationLink(venue.name) { VenueScreen(api: api, venue: venue) }
@@ -356,25 +247,6 @@ struct VenuesScreen: View {
 
     private func load() async {
         do { venues = try await api.venues(); error = nil } catch { self.error = error.localizedDescription }
-    }
-}
-
-struct UploadStatusRow: View {
-    @EnvironmentObject private var uploads: UploadQueue
-
-    var body: some View {
-        if !uploads.pending.isEmpty || uploads.error != nil {
-            Section {
-                HStack {
-                    if uploads.current != nil { ProgressView() }
-                    Text("\(uploads.pending.count) clip\(uploads.pending.count == 1 ? "" : "s") waiting to upload")
-                    Spacer()
-                    Button("Retry") { uploads.kick() }.disabled(uploads.current != nil)
-                }
-                if let error = uploads.error { Text(error).font(.caption).foregroundStyle(.orange) }
-                Toggle("Upload on Wi-Fi only", isOn: $uploads.wifiOnly)
-            }
-        }
     }
 }
 
@@ -526,6 +398,7 @@ struct FilmScreen: View {
     @EnvironmentObject private var uploads: UploadQueue
     @StateObject private var film = FilmModel()
     @State private var choosing = false
+    @State private var phoneFull = false
     @AppStorage("capture.recorder") private var recorderName = ""
 
     private var chosen: CaptureAPI.ObjectRow? { objects.first { $0.id == film.objectID } }
@@ -557,6 +430,12 @@ struct FilmScreen: View {
         }
         .task { await film.start(venue: venue, library: library, fixedObject: fixedObject, glasses: glasses) }
         .onDisappear { film.stop() }
+        .alert("This phone is almost full", isPresented: $phoneFull) {
+            Button("Upload now") { uploads.uploadNow(cellular: false) }
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Less than \(PhoneStorage.text(PhoneStorage.minimumFree)) free. Upload the waiting clips first – each one is removed from the phone once it is stored online.")
+        }
         .sheet(isPresented: $choosing) {
             ObjectPicker(objects: objects, progress: progress) { id in
                 film.choose(id)
@@ -636,6 +515,10 @@ struct FilmScreen: View {
         if film.recording {
             await finish()
         } else {
+            if let free = PhoneStorage.free(), free < PhoneStorage.minimumFree {
+                phoneFull = true
+                return
+            }
             film.begin()
             // Stops by itself after the clip length.
             Task {
