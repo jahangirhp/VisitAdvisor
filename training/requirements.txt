@@ -1,0 +1,12 @@
+# Fine-tuning tool. Install with the repo:  pip install -e . -r training/requirements.txt
+torch>=2.6
+transformers>=4.57,<6
+peft>=0.13
+opencv-python-headless>=4.10
+numpy>=2
+pillow>=12
+httpx>=0.27
+google-cloud-storage>=2.18
+onnx>=1.17
+onnxruntime>=1.20
+# Core ML export (Mac only): coremltools>=8,<9

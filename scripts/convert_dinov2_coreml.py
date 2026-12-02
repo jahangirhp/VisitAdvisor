@@ -5,6 +5,10 @@ Run on a Mac (Core ML prediction is only available on macOS):
     pip install -e ".[visual]" "coremltools>=8,<9"
     python -m scripts.convert_dinov2_coreml --download --output .local/coreml
 
+A fine-tuned model (``python -m training export``) converts the same way with
+``--weights <run>/merged``; everything else, including the parity check, is
+identical.
+
 The converted graph is the same wrapper the server exports to ONNX
 (``live_camera/export.py``): ``pixel_values[1,3,224,224]`` (already ImageNet
 normalized, RGB, NCHW float32) -> ``embedding[1,384]`` = L2-normalized CLS
@@ -39,6 +43,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=Path(".local/coreml"))
     parser.add_argument("--download", action="store_true")
+    parser.add_argument(
+        "--weights", type=Path, help="Fine-tuned HF folder (training export)"
+    )
     args = parser.parse_args()
 
     import coremltools as ct
@@ -46,6 +53,14 @@ def main() -> None:
 
     encoder = DinoEncoder(download=args.download)
     torch = encoder.torch
+    source_model = encoder.model
+    if args.weights:
+        from transformers import AutoModel
+
+        encoder.network = AutoModel.from_pretrained(
+            str(args.weights), local_files_only=True
+        ).eval()
+        source_model = f"{encoder.model}+finetune:{args.weights}"
 
     class Embedding(torch.nn.Module):  # type: ignore[name-defined,misc]
         def __init__(self) -> None:
@@ -137,7 +152,7 @@ def main() -> None:
     metadata = {
         "file": target.name,
         "mlpackage_sha256": tree_sha256(target),
-        "source_model": encoder.model,
+        "source_model": source_model,
         "dimensions": DIMENSIONS,
         "input": {
             "name": "pixel_values",
