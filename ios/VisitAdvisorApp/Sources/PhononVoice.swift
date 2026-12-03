@@ -8,7 +8,7 @@ import PhononTTS
 /// The model ships inside the app (folder `PhononModels`, fetched by
 /// `ios/scripts/fetch_phonon_models.sh`), so it works offline from install.
 enum PhononVoices {
-    /// Voice ids are "phonon:<name>"; Kokoro ids have no prefix.
+    /// Voice ids are "phonon:<name>".
     static let prefix = "phonon:"
     /// The model's plain narrator voices (its character voices are left out).
     static let names = [
@@ -54,6 +54,7 @@ final class PhononVoice: ObservableObject {
         let task = Task {
             do {
                 let tts = try await Task.detached(priority: .userInitiated) {
+                    NaturalVoice.removeOldKokoro()
                     let models = try PhononModels.install(bundled: source)
                     return try await Phonon.load(models: models, language: .english)
                 }.value
@@ -79,27 +80,18 @@ final class PhononVoice: ObservableObject {
     }
 }
 
-/// Either AI voice, by id: Phonon ("phonon:…") or Kokoro.
+/// The AI narrator voice, by id.
 @MainActor
 enum AIVoice {
-    static func label(_ id: String) -> String {
-        if PhononVoices.isPhonon(id) { return "Phonon " + PhononVoices.name(id) }
-        return "Kokoro " + (NaturalVoices.all.first { $0.id == id }?.label ?? id)
-    }
+    static func label(_ id: String) -> String { PhononVoices.name(id) }
+    static func isReady(_ id: String) -> Bool { PhononVoice.shared.isReady }
+    /// Whether this build includes the model.
+    static func isAvailable(_ id: String) -> Bool { PhononVoice.isAvailable }
 
-    static func isReady(_ id: String) -> Bool {
-        PhononVoices.isPhonon(id) ? PhononVoice.shared.isReady : NaturalVoice.shared.isReady
-    }
-
-    /// Whether it can be loaded without a download.
-    static func isAvailable(_ id: String) -> Bool {
-        PhononVoices.isPhonon(id) ? PhononVoice.isAvailable : NaturalVoice.shared.isDownloaded
-    }
-
-    /// Loads it when it is on the phone (never starts a download).
+    /// Loads the model when this build includes it.
     static func prepare(_ id: String) async {
         guard isAvailable(id), !isReady(id) else { return }
-        if PhononVoices.isPhonon(id) { await PhononVoice.shared.prepare() } else { await NaturalVoice.shared.prepare() }
+        await PhononVoice.shared.prepare()
     }
 }
 

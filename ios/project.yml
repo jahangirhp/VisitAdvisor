@@ -3,15 +3,11 @@ name: VisitAdvisor
 options:
   bundleIdPrefix: com.steeltrace.visitadvisor
   deploymentTarget:
-    iOS: "18.0"  # Kokoro natural voice (speech-swift) needs 18; Meta DAT needs 17.2
+    iOS: "18.0"  # Phonon narrator voice needs 18; Meta DAT needs 17.2
 packages:
   VisitAdvisorKit:
     path: VisitAdvisorKit
   # Ray-Ban Meta camera streaming (developer preview; not App Store publishable yet).
-  # On-device natural narrator voice (Kokoro-82M via Core ML), Apache-2.0.
-  SpeechSwift:
-    url: https://github.com/soniqo/speech-swift
-    exactVersion: 0.0.30
   # Phonon 31m on-device narrator voice (Gradium): runtime MIT/Apache-2.0,
   # weights Apache-2.0 (fetched by scripts/fetch_phonon_models.sh).
   Phonon:
@@ -44,18 +40,13 @@ targets:
       # Produced by scripts/convert_dinov2_coreml.py; Xcode compiles it to .mlmodelc.
       - path: VisitAdvisorApp/Models
         optional: true
-      # Phonon voice model, copied into the app as a folder.
+      # Phonon voice model (scripts/fetch_phonon_models.sh), copied in as a folder.
       - path: Vendor/PhononModels
         type: folder
-        optional: true
     dependencies:
       - package: VisitAdvisorKit
       - package: Phonon
         product: ptts
-      - package: SpeechSwift
-        product: KokoroTTS
-      - package: SpeechSwift
-        product: AudioCommon
       - package: MWDAT
         product: MWDATCore
       - package: MWDAT
@@ -100,7 +91,6 @@ targets:
       - path: VisitAdvisorApp/Sources/PhononVoice.swift
       - path: Vendor/PhononModels
         type: folder
-        optional: true
       - path: VisitAdvisorAdmin/Resources/Assets.xcassets
       - path: VisitAdvisorAdmin/Resources/Info.plist
         buildPhase: none
@@ -108,10 +98,6 @@ targets:
       - package: VisitAdvisorKit
       - package: Phonon
         product: ptts
-      - package: SpeechSwift
-        product: KokoroTTS
-      - package: SpeechSwift
-        product: AudioCommon
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.steeltrace.visitadvisor.admin

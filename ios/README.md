@@ -17,7 +17,7 @@ build. Python parts are tested (`tests/test_venue_package.py`).
 | `VisitAdvisorApp/OpenCV/` | Objective-C++ bridge: region proposals, SIFT, RANSAC homography evidence (ports of `regions.py` and `features.py`). |
 | `project.yml` | XcodeGen spec for the app target. |
 | `scripts/build_opencv.sh` | Builds `Vendor/opencv2.xcframework` from OpenCV 4.14.0 (the server's version). |
-| `scripts/fetch_phonon_models.sh` | Downloads the Phonon 31m voice model into `Vendor/PhononModels` (optional; without it the AI voice is Kokoro only). |
+| `scripts/fetch_phonon_models.sh` | Downloads the Phonon 31m voice model into `Vendor/PhononModels` (required: the narrator's AI voice). |
 
 ## Pipeline on the phone
 
@@ -195,9 +195,10 @@ Glasses mode keeps the full-screen mirror.
 
 ## Natural AI voice (English)
 
-Narrator settings → Voice type → **Natural AI voice**: Kokoro-82M (Apache-2.0)
-running on the iPhone's Neural Engine through speech-swift 0.0.30. One-time
-download from Hugging Face into Application Support (excluded from backup),
-then fully offline. Loaded in the background when a visit starts; until it is
-ready, and for non-English, the iPhone voice is used. Stories are synthesized
-sentence by sentence while the previous sentence plays. Requires iOS 18.
+Narrator settings → Voice type → **Natural AI voice**: Phonon 31m (Gradium,
+Apache-2.0 weights) on the iPhone's Neural Engine through the `ptts` Swift
+package. The model is built into both apps (`scripts/fetch_phonon_models.sh`),
+copied to Application Support on first use (excluded from backup) and works
+offline. It streams audio as it is generated, so stories flow without gaps.
+Loaded in the background when a visit starts; until it is ready, and for
+non-English, the iPhone voice is used. Requires iOS 18.
