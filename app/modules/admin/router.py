@@ -469,6 +469,33 @@ async def set_photo_enabled(
     return Response(status_code=204)
 
 
+class AngleChange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    confirmed: bool
+
+
+@router.put("/venues/{location_id}/objects/{object_id}/photos/{photo_id}/angle")
+async def confirm_photo_angle(
+    location_id: str,
+    object_id: str,
+    photo_id: str,
+    change: AngleChange,
+    request: Request,
+    service: Service,
+) -> dict[str, Any]:
+    """Confirm a saved photo's angle, then prepare the object again so the
+    visitor app counts it (3D objects need two confirmed, different angles)."""
+    location_id, object_id, photo_id = (
+        validate_id(location_id),
+        validate_id(object_id),
+        validate_id(photo_id),
+    )
+    await service.confirm_angle(location_id, object_id, photo_id, change.confirmed)
+    result = await prepare_object(request, service, location_id, object_id, True)
+    await refresh_camera(request, location_id, object_id)
+    return result
+
+
 @router.post("/venues/{location_id}/objects/{object_id}/photos", status_code=201)
 async def upload(
     location_id: str,
@@ -639,6 +666,22 @@ async def remove_photo(
 async def prepare(
     location_id: str, object_id: str, request: Request, service: Service
 ) -> dict[str, Any]:
+    return await prepare_object(
+        request,
+        service,
+        validate_id(location_id),
+        validate_id(object_id),
+        request.url.path.endswith("/save"),
+    )
+
+
+async def prepare_object(
+    request: Request,
+    service: PhotoService,
+    location_id: str,
+    object_id: str,
+    allow_existing: bool,
+) -> dict[str, Any]:
     # One foreground preparation at a time, with no unbounded background queue.
     lock = request.app.state.admin_preparation_lock
     if lock.locked():
@@ -652,10 +695,10 @@ async def prepare(
                 encoder = await asyncio.to_thread(DinoEncoder)
                 request.app.state.admin_encoder = encoder
             return await service.publish(
-                validate_id(location_id),
-                validate_id(object_id),
+                location_id,
+                object_id,
                 cast(ImageEncoder, encoder),
-                allow_existing=request.url.path.endswith("/save"),
+                allow_existing=allow_existing,
             )
         except VisualFailure:
             raise ApplicationError(

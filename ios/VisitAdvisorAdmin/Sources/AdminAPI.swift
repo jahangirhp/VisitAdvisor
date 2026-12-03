@@ -76,9 +76,11 @@ struct AdminPhoto: Codable, Identifiable, Hashable {
         struct Selection: Codable, Hashable { let method: String }
         let requestedView: String?
         let selection: Selection?
+        let viewpointVerified: Bool?
         enum CodingKeys: String, CodingKey {
             case requestedView = "requested_view"
             case selection
+            case viewpointVerified = "viewpoint_verified"
         }
     }
 
@@ -99,6 +101,16 @@ struct AdminPhoto: Codable, Identifiable, Hashable {
     }
 
     var hasMask: Bool { foregroundMask != nil }
+
+    /// The angle recognition counts this photo as: a guided photo's angle only
+    /// once staff confirmed it (3D objects need two different ones).
+    var countedAngle: String? {
+        if let capture = captureMetadata, capture.viewpointVerified != true { return nil }
+        return viewpoint
+    }
+
+    /// A guided photo whose angle can be confirmed or withdrawn.
+    var hasRequestedAngle: Bool { captureMetadata != nil && viewpoint != nil }
 
     /// How recognition uses this photo (see reference_focus.py).
     var preparationLabel: String {
@@ -527,6 +539,21 @@ struct AdminAPI: Sendable {
     }
 
     /// Prepares fingerprints for newly uploaded photos ("Save" in the web admin).
+    /// Confirms (or withdraws) a saved photo's angle; the server prepares the object again.
+    func confirmAngle(venue: String, object: String, photo: String, confirmed: Bool) async throws {
+        var request = URLRequest(url: adminURL("venues/\(venue)/objects/\(object)/photos/\(photo)/angle"))
+        request.httpMethod = "PUT"
+        request.timeoutInterval = 180
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(["confirmed": confirmed])
+        do {
+            _ = try await send(request)
+        } catch let failure as AdminError where failure.status == 404 || failure.status == 405 {
+            if failure.code == "PHOTO_NOT_FOUND" { throw failure }
+            throw AdminError.server(code: "NOT_DEPLOYED", message: "The server cannot confirm angles yet. Deploy the latest server code first.", status: 404)
+        }
+    }
+
     func save(venue: String, object: String) async throws {
         var request = URLRequest(url: adminURL("venues/\(venue)/objects/\(object)/save"))
         request.httpMethod = "POST"

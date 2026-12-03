@@ -1603,3 +1603,45 @@ def test_admin_renames_a_venue(setup):
     assert client.patch(other, headers=HEADERS, json={"name": "X"}).status_code == 404
     # Objects are untouched and the venue still reads normally.
     assert client.get(path + "/objects", headers=HEADERS).status_code == 200
+
+
+def test_confirming_a_saved_photos_angle_is_picked_up_by_the_next_preparation(
+    setup,
+):
+    client, service, db, obj, _ = setup
+    obj["type"] = "sculpture"
+    ids = []
+    for index, (color, angle) in enumerate([("red", "front"), ("blue", "back")]):
+        capture = {**CAPTURE_METADATA, "frame_id": f"f{index}", "requested_view": angle}
+        capture.pop("viewpoint_verified")
+        response = upload(
+            client, jpeg(color), viewpoint=angle, capture_metadata=json.dumps(capture)
+        )
+        ids.append(response.json()["id"] if "id" in response.json() else None)
+    encoder = SimpleNamespace(
+        model="local-model",
+        preprocessing="local-preprocess",
+        describe=lambda *_a, **_kw: {"regions": []},
+    )
+    published: list[dict] = []
+
+    async def publish(record, previous):
+        published.append(record)
+
+    async def current(*_args):
+        return published[-1] if published else None
+
+    service.visual.publish = publish
+    service.visual.current = current
+    asyncio.run(service.publish(LOCATION, OBJECT, encoder))
+    assert [v["reference"]["viewpoint"] for v in published[-1]["views"]] == [None, None]
+    for photo in service.photos.rows:
+        asyncio.run(service.confirm_angle(LOCATION, OBJECT, str(photo["_id"]), True))
+    # Same images, same preparation: only the confirmed angle changed.
+    asyncio.run(service.publish(LOCATION, OBJECT, encoder, allow_existing=True))
+    assert [v["reference"]["viewpoint"] for v in published[-1]["views"]] == [
+        "front",
+        "back",
+    ]
+    with pytest.raises(ApplicationError):
+        asyncio.run(service.confirm_angle(LOCATION, OBJECT, "0" * 24, True))

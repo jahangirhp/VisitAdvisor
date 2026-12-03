@@ -201,7 +201,7 @@ struct ReviewSheet: View {
                     }
                     VStack(alignment: .leading, spacing: 4) {
                         Toggle("Taken from: \(photo.view.label)", isOn: $photo.angleConfirmed)
-                        Text("Confirm only if this is really the angle. 3D objects need two confirmed, different angles before the visitor app suggests them.")
+                        Text("Turn off if this photo is not really from that side. 3D objects need two confirmed, different angles before the visitor app suggests them.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     if photo.hasMask {

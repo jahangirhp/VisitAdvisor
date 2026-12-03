@@ -25,6 +25,16 @@ from app.modules.visual.features import ImageEncoder, VisualFailure, digest
 from app.modules.visual.references import MAX_VIEWS
 from app.modules.visual.repository import VisualRepository, evidence_hash
 
+
+def photo_viewpoint(photo: dict[str, Any]) -> str | None:
+    """The angle a reference view counts as: a guided photo's requested angle
+    only once staff confirmed it was really taken from there."""
+    capture = photo.get("capture_metadata")
+    if capture and not capture.get("viewpoint_verified"):
+        return None
+    return photo.get("viewpoint")
+
+
 PHOTO_FIELDS = {
     key: 1
     for key in (
@@ -389,6 +399,33 @@ class PhotoService:
             {"$set": {"recognition_disabled": not enabled}},
         )
 
+    async def confirm_angle(
+        self, location_id: str, object_id: str, photo_id: str, confirmed: bool
+    ) -> None:
+        """Staff confirm (or withdraw) that a guided photo really was taken from
+        the angle it was requested for. 3D objects need two confirmed,
+        different angles before visitors' phones suggest them. Takes effect
+        when the object is prepared again."""
+        key = {
+            "_id": ObjectId(photo_id),
+            "location_id": location_id,
+            "object_id": object_id,
+        }
+        photo = await self.photos.find_one(key, {"capture_metadata": 1})
+        capture = (photo or {}).get("capture_metadata")
+        if not isinstance(capture, dict):
+            raise ApplicationError(
+                "PHOTO_NOT_FOUND", "Photo not found or has no requested angle.", 404
+            )
+        await self.photos.update_one(
+            key,
+            {
+                "$set": {
+                    "capture_metadata": {**capture, "viewpoint_verified": confirmed}
+                }
+            },
+        )
+
     async def set_photo_enabled(
         self, location_id: str, object_id: str, photo_id: str, enabled: bool
     ) -> None:
@@ -490,6 +527,8 @@ class PhotoService:
             if (
                 existing_index is not None
                 and views[existing_index]["derived"].get("preparation") == preparation
+                and views[existing_index]["reference"].get("viewpoint")
+                == photo_viewpoint(photo)
             ):
                 continue
             if photo["source_id"] not in source_ids:
@@ -506,12 +545,7 @@ class PhotoService:
             reference: dict[str, Any] = {
                 "source_ids": [photo["source_id"]],
                 "image_url": f"admin-upload:{photo['_id']}",
-                "viewpoint": (
-                    None
-                    if capture_metadata
-                    and not capture_metadata.get("viewpoint_verified")
-                    else photo["viewpoint"]
-                ),
+                "viewpoint": photo_viewpoint(photo),
                 "rights_status": "recorded",
                 "evidence": {
                     "upload_id": str(photo["_id"]),

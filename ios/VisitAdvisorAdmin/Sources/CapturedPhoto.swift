@@ -63,10 +63,11 @@ struct CapturedPhoto: Identifiable {
     let quality: (sharpness: Double, clipped: Double, target: Double)
     let sessionID: String
     var useMask: Bool
-    /// Set only by the operator in the review screen: "this photo really was
-    /// taken from the requested angle". 3D objects need two confirmed,
-    /// different angles before the visitor app may suggest them.
-    var angleConfirmed = false
+    /// "This photo really was taken from the requested angle": on by default
+    /// (staff photograph the side they picked); untick in the review screen
+    /// if not. 3D objects need two confirmed, different angles before the
+    /// visitor app may suggest them.
+    var angleConfirmed = true
 
     var hasMask: Bool { maskPNG != nil }
 
