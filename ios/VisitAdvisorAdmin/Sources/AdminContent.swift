@@ -170,6 +170,7 @@ struct ObjectContentSections: View {
     @State private var working: String?
     @State private var error: String?
     @State private var translateError: String?
+    @State private var sourceURL = ""
     @AppStorage("admin.translateOnApprove") private var translateOnApprove = true
 
     struct EditTarget: Identifiable {
@@ -189,8 +190,13 @@ struct ObjectContentSections: View {
                     try await api.writeWithAI(venue: venueID, object: objectID)
                 }
             } label: {
-                Label(state?.content == nil ? "Write with AI" : "Rewrite with AI", systemImage: "sparkles")
-                    .frame(maxWidth: .infinity)
+                HStack(spacing: 8) {
+                    Image(systemName: "sparkles")
+                    Text(state?.content == nil ? "Write with AI" : "Rewrite with AI")
+                }
+                .font(.body.weight(.semibold))
+                .frame(maxWidth: .infinity, alignment: .center)
+                .padding(.vertical, 6)
             }
             .buttonStyle(.borderedProminent)
             .disabled(working != nil || state?.aiRunning == true)
@@ -210,12 +216,31 @@ struct ObjectContentSections: View {
                       systemImage: "magnifyingglass")
             }
             .disabled(working != nil || state?.aiRunning == true)
+            HStack {
+                Image(systemName: "link").foregroundStyle(.secondary)
+                TextField("Or paste a web page address", text: $sourceURL)
+                    .keyboardType(.URL)
+                    .textContentType(.URL)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .submitLabel(.done)
+                    .onSubmit(addSource)
+                if sourceURL.isEmpty {
+                    Button("Paste") { sourceURL = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "" }
+                        .buttonStyle(.borderless)
+                        .disabled(!UIPasteboard.general.hasStrings)
+                } else {
+                    Button("Add", action: addSource)
+                        .buttonStyle(.borderless)
+                        .disabled(working != nil)
+                }
+            }
             if let working { HStack { ProgressView(); Text(working).font(.caption) } }
             if let error { Text(error).font(.caption).foregroundStyle(.red) }
         } header: {
             Text("Content")
         } footer: {
-            Text("AI finds web pages about this object by its name and writes the visitor text from them. Check it, then tap Approve.")
+            Text("AI finds web pages about this object by its name and writes the visitor text from them. Know a good page? Paste its address to add it as a source, then Rewrite. Check the text, then tap Approve.")
         }
 
         if let candidates = state?.research.candidates, !candidates.isEmpty {
@@ -514,6 +539,20 @@ struct ObjectContentSections: View {
             changes[key] = text
         }
         run("Saving…") { try await api.editContent(venue: venueID, object: objectID, changes: changes) }
+    }
+
+    /// Adds the pasted page as an accepted source (https:// is added if missing).
+    private func addSource() {
+        var address = sourceURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !address.isEmpty else { return }
+        if !address.lowercased().hasPrefix("http://") && !address.lowercased().hasPrefix("https://") {
+            address = "https://" + address
+        }
+        run("Reading the page…") {
+            let fresh = try await api.addSource(venue: venueID, object: objectID, url: address)
+            sourceURL = ""
+            return fresh
+        }
     }
 
     private func run(_ message: String?, _ action: @escaping () async throws -> ContentState) {

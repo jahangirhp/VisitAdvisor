@@ -219,8 +219,13 @@ def keywords(obj: dict[str, Any]) -> set[str]:
     return words
 
 
-def relevant_passages(blocks: list[str], obj: dict[str, Any]) -> list[str]:
-    """Exact page paragraphs that mention the object's name or maker."""
+def relevant_passages(
+    blocks: list[str], obj: dict[str, Any], any_text: bool = False
+) -> list[str]:
+    """Exact page paragraphs that mention the object's name or maker (or, for a
+    page staff chose themselves, the page's main paragraphs if none does)."""
+    if any_text and not relevant_passages(blocks, obj):
+        return relevant_passages(blocks, {})
     words = keywords(obj)
     chosen: list[str] = []
     total = 0
@@ -303,7 +308,7 @@ class WebResearcher:
         return list(found.items())[:MAX_CANDIDATES]
 
     async def fetch(
-        self, url: str, obj: dict[str, Any], reason: str
+        self, url: str, obj: dict[str, Any], reason: str, any_text: bool = False
     ) -> Candidate | None:
         """Downloads one page; every redirect hop is checked like the first URL."""
         target = await asyncio.to_thread(public_http_url, url)
@@ -341,7 +346,7 @@ class WebResearcher:
         else:
             return None
         title, blocks = page_text(body.decode(encoding, errors="replace"))
-        passages = relevant_passages(blocks, obj)
+        passages = relevant_passages(blocks, obj, any_text)
         if not passages or target is None:
             return None
         host = urlparse(target).hostname or ""

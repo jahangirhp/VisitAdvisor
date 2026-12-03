@@ -434,6 +434,15 @@ struct AdminAPI: Sendable {
         }
     }
 
+    /// A web page staff found themselves: the server downloads it and accepts it as a source.
+    func addSource(venue: String, object: String, url: String) async throws -> ContentState {
+        do {
+            return try await contentRequest(contentURL(venue, object, "/sources"), method: "POST", body: ["url": url], timeout: 60)
+        } catch let failure as AdminError where failure.code == "NOT_DEPLOYED" {
+            throw AdminError.server(code: "NOT_DEPLOYED", message: "The server cannot add pages yet. Deploy the latest server code first.", status: 404)
+        }
+    }
+
     /// AI translations of the English texts into Dutch, German and French.
     func translate(venue: String, object: String, approve: Bool = false) async throws -> ContentState {
         try await contentRequest(contentURL(venue, object, "/translate"), method: "POST", body: ["approve": approve], timeout: 300)
