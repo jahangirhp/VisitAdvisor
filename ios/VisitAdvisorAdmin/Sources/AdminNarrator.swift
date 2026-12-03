@@ -1,4 +1,5 @@
 import AVFoundation
+import Combine
 import SwiftUI
 
 // MARK: - Guide test (the visitor app's narrator, unchanged)
@@ -85,161 +86,37 @@ enum GuideTestContent {
 
 /// Plays an object exactly as the visitor app does when it is recognised:
 /// chime, "This is … by …", the intro, then the spoken topic menu, answered
-/// by voice (numbers, topic names, repeat, stop, …) or on screen. Uses the
-/// same Narrator settings screen, including Apple voice vs the AI voice.
-struct GuideTestView: View {
-    let api: AdminAPI
-    let venueID: String
-    let venueName: String
-    let detail: AdminObjectDetail
-    /// The object's texts, read fresh from the server when the test starts.
-    @State private var state: ContentState?
+/// by voice (a number, a topic name, repeat, stop, …), with the visitor's
+/// narrator, voice commands and Narrator settings. No screen of its own: the
+/// object page's button starts and stops it.
+@MainActor
+final class AdminGuidePlayer: ObservableObject {
+    @Published private(set) var isActive = false
+    @Published private(set) var isLoading = false
+    @Published private(set) var problem: String?
+    private let narrator = Narrator()
+    private let voice = VoiceCommandListener()
+    private var idleWatch: AnyCancellable?
+    private var idleEnd: Task<Void, Never>?
 
-    @Environment(\.dismiss) private var dismiss
-    @StateObject private var narrator = Narrator()
-    @StateObject private var voice = VoiceCommandListener()
-    @State private var content: GuideTestContent.Result?
-    @State private var status: String?
-    @State private var showSettings = false
-    @State private var includeDrafts = false
-
-    var body: some View {
-        NavigationStack {
-            List {
-                Section {
-                    LabeledContent("Guide", value: phaseText)
-                    if narrator.thinking { ProgressView("Thinking about your question…") }
-                    if let status { Text(status).font(.callout).foregroundStyle(.secondary) }
-                    if let question = narrator.lastQuestion {
-                        LabeledContent("Last question", value: question)
-                    }
-                }
-                if !narrator.menu.isEmpty {
-                    Section("Menu (say the number or the name)") {
-                        ForEach(Array(narrator.menu.enumerated()), id: \.element.key) { index, topic in
-                            Button("\(index + 1). \(topic.label)") { narrator.select(topic) }
-                        }
-                    }
-                } else if let exhibit = content?.exhibit {
-                    Section {
-                        if exhibit.topics.isEmpty {
-                            Text(exhibit.description?.isEmpty == false
-                                 ? "No topics to offer: after the name\(exhibit.intro == nil ? "" : " and intro") the guide offers the short description."
-                                 : "No topics to offer: the guide says the name\(exhibit.intro == nil ? "" : " and the intro") only. See below why.")
-                                .font(.callout).foregroundStyle(.orange)
-                        } else {
-                            ForEach(Array(exhibit.topics.enumerated()), id: \.element.key) { index, topic in
-                                Text("\(index + 1). \(topic.label)")
-                            }
-                        }
-                        Button { narrator.handle(.more, alsoInView: []) } label: { Label("Ask me the menu", systemImage: "list.bullet") }
-                    } header: {
-                        Text("Topics the guide offers")
-                    } footer: {
-                        Text("Visitors say “tell me more” to hear the menu again.")
-                    }
-                }
-                Section {
-                    Button { replay() } label: { Label("Start again", systemImage: "arrow.counterclockwise") }
-                    Button { narrator.handle(.repeatLast, alsoInView: []) } label: { Label("Repeat", systemImage: "repeat") }
-                    Button { narrator.togglePlayPause() } label: {
-                        Label(narrator.isPaused ? "Resume" : "Pause", systemImage: narrator.isPaused ? "play.fill" : "pause.fill")
-                    }
-                    .disabled(!narrator.isBusy && !narrator.isPaused)
-                    Button(role: .destructive) { narrator.stop() } label: { Label("Stop", systemImage: "stop.fill") }
-                }
-                Section {
-                    if voice.isListening {
-                        Label("Listening", systemImage: "mic.fill").foregroundStyle(.green)
-                        if !voice.lastHeard.isEmpty { LabeledContent("Heard", value: voice.lastHeard) }
-                    } else {
-                        Label("Voice commands off", systemImage: "mic.slash").foregroundStyle(.secondary)
-                    }
-                } header: {
-                    Text("Voice")
-                } footer: {
-                    Text(VoiceCommand.helpText)
-                }
-                Section {
-                    LabeledContent("When recognised", value: NarratorSettings.mode.title)
-                    LabeledContent("Language", value: GuidePhrases.languages.first { $0.id == NarratorSettings.language }?.name ?? NarratorSettings.language)
-                    LabeledContent("Voice", value: voiceText)
-                    Button("Narrator settings…") { showSettings = true }
-                } header: {
-                    Text("Settings used")
-                } footer: {
-                    Text("The same settings visitors have. After changing them, tap Start again.")
-                }
-                if let notes = content?.notes, !notes.isEmpty {
-                    Section("Why the guide says less") { ForEach(notes, id: \.self) { Text($0).font(.callout) } }
-                }
-                if hasDrafts {
-                    Section {
-                        Toggle("Play the draft", isOn: $includeDrafts)
-                            .onChange(of: includeDrafts) { Task { await restart() } }
-                    } footer: {
-                        Text("Off: exactly what visitors hear now. On: also unapproved texts and translations.")
-                    }
-                }
-            }
-            .navigationTitle(detail.name)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
-            .sheet(isPresented: $showSettings, onDismiss: { Task { await restart() } }) {
-                NavigationStack {
-                    NarratorSettingsView()
-                        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showSettings = false } } }
-                }
-            }
-            .task { await start() }
-            .onDisappear { finish() }
-        }
+    func toggle(api: AdminAPI, venueID: String, venueName: String, detail: AdminObjectDetail) {
+        if isActive { stop() } else { Task { await start(api: api, venueID: venueID, venueName: venueName, detail: detail) } }
     }
 
-    /// Unapproved English or translated text exists.
-    private var hasDrafts: Bool {
-        guard let state, let content = state.content else { return false }
-        return !content.approved || state.translations.values.contains { $0.content != nil && $0.status != "approved" }
-    }
-
-    private var phaseText: String {
-        if narrator.guidePaused { return "Paused (say “resume guide”)" }
-        if narrator.isPaused { return "Paused" }
-        switch narrator.phase {
-        case .idle: return "Quiet"
-        case .telling: return "Telling"
-        case .asking: return "Waiting for your choice"
-        case .speaking: return "Speaking"
-        }
-    }
-
-    private var voiceText: String {
-        let english = content?.exhibit.textLanguage == "en"
-        if NarratorSettings.useNaturalVoice, english {
-            let id = NarratorSettings.naturalVoice
-            let name = AIVoice.label(id)
-            return AIVoice.isReady(id) ? "AI: \(name)" : "AI: \(name) (not loaded, using iPhone voice)"
-        }
-        return "iPhone: " + (NarratorSettings.voice?.name ?? "default")
-    }
-
-    /// Same set-up as a visit in the visitor app, then "the object was recognised".
-    private func start() async {
-        if let fresh = try? await api.content(venue: venueID, object: detail.id) {
-            state = fresh
-        } else if state == nil {
-            status = "Couldn't read this object's texts from the server; check the connection and tap Start again."
-        }
-        let made = GuideTestContent.make(detail: detail, state: state, includeDrafts: includeDrafts)
-        content = made
+    func start(api: AdminAPI, venueID: String, venueName: String, detail: AdminObjectDetail) async {
+        stop()
+        isActive = true
+        isLoading = true
+        problem = nil
+        defer { isLoading = false }
+        // The texts as they are now on the server, packaged as for visitors.
+        let state = try? await api.content(venue: venueID, object: detail.id)
+        let exhibit = GuideTestContent.make(detail: detail, state: state, includeDrafts: false).exhibit
         let aiVoice = NarratorSettings.naturalVoice
-        if NarratorSettings.useNaturalVoice, AIVoice.isAvailable(aiVoice), !AIVoice.isReady(aiVoice) {
-            status = "Loading the AI voice…"
-            await AIVoice.prepare(aiVoice)
-            status = nil
-        }
+        if NarratorSettings.useNaturalVoice { await AIVoice.prepare(aiVoice) }
+        guard isActive else { return }
         if NarratorSettings.interactive {
-            narrator.knowledge = VenueKnowledge(venueName: venueName, exhibits: [made.exhibit])
+            narrator.knowledge = VenueKnowledge(venueName: venueName, exhibits: [exhibit])
             voice.acceptsQuestions = { [weak narrator] in narrator?.acceptsQuestions ?? false }
             voice.onQuestion = { [weak narrator] question in narrator?.answer(question) }
         } else {
@@ -252,40 +129,39 @@ struct GuideTestView: View {
                 try await voice.start(language: NarratorSettings.language)
                 narrator.voiceSessionActive = true
             } catch {
-                status = error.localizedDescription
+                problem = error.localizedDescription
             }
         }
-        if !narrator.voiceSessionActive {
-            if (try? await Task.detached(priority: .userInitiated) { try VisitAudio.activateForPlayback() }.value) != nil {
-                narrator.voiceSessionActive = true
-            }
+        if !narrator.voiceSessionActive,
+           (try? await Task.detached(priority: .userInitiated) { try VisitAudio.activateForPlayback() }.value) != nil {
+            narrator.voiceSessionActive = true
         }
-        guard !Task.isCancelled else { return }
-        if NarratorSettings.mode == .off {
-            status = "The narrator is Off in settings: visitors hear nothing when this object is recognised. Tap Start again to hear it anyway."
-        } else {
-            narrator.present(made.exhibit)
-        }
-    }
-
-    /// As if the object was recognised again (no 5-minute wait).
-    private func replay() {
-        guard let exhibit = content?.exhibit else { return }
-        narrator.guidePaused = false
+        guard isActive else { return }
         narrator.present(exhibit)
+        // Finished once the guide has been quiet for a while (the menu closes after 12 s).
+        idleWatch = narrator.$phase.sink { [weak self] phase in
+            guard let self else { return }
+            self.idleEnd?.cancel()
+            guard phase == .idle else { return }
+            self.idleEnd = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(8))
+                guard !Task.isCancelled, let self, !self.narrator.isPaused else { return }
+                self.stop()
+            }
+        }
     }
 
-    /// Settings changed: rebuild the texts (language) and listen again.
-    private func restart() async {
-        finish()
-        await start()
-    }
-
-    private func finish() {
+    func stop() {
+        idleWatch = nil
+        idleEnd?.cancel()
+        idleEnd = nil
         voice.stop()
         narrator.stop()
-        narrator.voiceSessionActive = false
-        VisitAudio.deactivate()
+        if narrator.voiceSessionActive {
+            narrator.voiceSessionActive = false
+            VisitAudio.deactivate()
+        }
+        isActive = false
     }
 }
 
