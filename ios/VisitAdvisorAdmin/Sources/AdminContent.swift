@@ -212,7 +212,7 @@ struct ObjectContentSections: View {
                     try await api.findContent(venue: venueID, object: objectID)
                 }
             } label: {
-                Label(state?.research.candidates.isEmpty == false ? "Find more sources" : "Choose sources myself",
+                Label(state?.research.candidates.isEmpty == false ? "Search the web again" : "Choose sources myself",
                       systemImage: "magnifyingglass")
             }
             .disabled(working != nil || state?.aiRunning == true)
@@ -240,16 +240,26 @@ struct ObjectContentSections: View {
         } header: {
             Text("Content")
         } footer: {
-            Text("AI finds web pages about this object by its name and writes the visitor text from them. Know a good page? Paste its address to add it as a source, then Rewrite. Check the text, then tap Approve.")
+            Text("AI finds web pages about this object by its name and writes the visitor text from them. Know a good page? Paste its address: Write with AI then uses only the pages you add (no web search). Check the text, then tap Approve.")
         }
 
         if let candidates = state?.research.candidates, !candidates.isEmpty {
-            Section("Sources found") {
-                ForEach(candidates) { candidate in
-                    SourceRow(candidate: candidate,
-                              accept: { decide(candidate, accept: true) },
-                              reject: { decide(candidate, accept: false) })
+            Section {
+                // A box of its own height that scrolls, so a long list of
+                // sources does not push the texts far down the page.
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 12) {
+                        ForEach(candidates) { candidate in
+                            SourceRow(candidate: candidate,
+                                      accept: { decide(candidate, accept: true) },
+                                      reject: { decide(candidate, accept: false) })
+                            if candidate.id != candidates.last?.id { Divider() }
+                        }
+                    }
+                    .padding(.vertical, 4)
                 }
+                .frame(height: min(CGFloat(candidates.count) * 130, 300))
+                .scrollIndicators(.visible)
                 Button {
                     run("Writing visitor text… this can take a minute") {
                         try await api.writeContent(venue: venueID, object: objectID)
@@ -259,6 +269,12 @@ struct ObjectContentSections: View {
                           systemImage: "text.badge.star")
                 }
                 .disabled(working != nil || (state?.acceptedSourceIDs.isEmpty ?? true))
+            } header: {
+                Text("Sources found (\(candidates.count))")
+            } footer: {
+                Text(candidates.contains { $0.reason == "Added by staff" }
+                     ? "Write with AI uses only the pages you added. Each new search replaces the pages it found before."
+                     : "Each new search replaces the pages found before.")
             }
         }
 
@@ -578,7 +594,8 @@ struct SourceRow: View {
                     Text(candidate.title).font(.subheadline.bold()).lineLimit(2)
                     Text(candidate.publisher).font(.caption).foregroundStyle(.secondary)
                     if let reason = candidate.reason, !reason.isEmpty {
-                        Text(reason).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                        Text(reason == "Added by staff" ? "Added by you" : reason)
+                            .font(.caption).foregroundStyle(.secondary).lineLimit(2)
                     }
                 }
                 Spacer()
