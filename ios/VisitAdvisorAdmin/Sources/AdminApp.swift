@@ -185,12 +185,70 @@ struct VenueDeletionsView: View {
     }
 }
 
+/// Change a venue's name and city. Objects, photos and recognition stay.
+struct RenameVenueView: View {
+    let api: AdminAPI
+    let venue: AdminVenue
+    let renamed: (AdminVenue) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var name = ""
+    @State private var city = ""
+    @State private var saving = false
+    @State private var error: String?
+
+    private var cleanName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("Venue name", text: $name)
+                        .textInputAutocapitalization(.words)
+                        .submitLabel(.done)
+                    TextField("City (optional)", text: $city)
+                        .textInputAutocapitalization(.words)
+                } footer: {
+                    Text("Only the name changes: objects, photos and recognition stay. Visitors see the new name with the venue's next download.")
+                }
+                if let error { Text(error).foregroundStyle(.red) }
+            }
+            .navigationTitle("Rename venue")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(saving ? "Saving…" : "Save") { Task { await save() } }
+                        .disabled(cleanName.isEmpty || saving)
+                }
+            }
+            .onAppear {
+                name = venue.name
+                city = venue.city ?? ""
+            }
+        }
+    }
+
+    private func save() async {
+        saving = true
+        defer { saving = false }
+        do {
+            let result = try await api.renameVenue(venue: venue.id, name: cleanName,
+                                                    city: city.trimmingCharacters(in: .whitespacesAndNewlines))
+            renamed(result)
+            dismiss()
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+}
+
 struct VenuesView: View {
     let api: AdminAPI
     @EnvironmentObject private var session: AdminSession
     @State private var venues: [AdminVenue] = []
     @State private var error: String?
     @State private var deleting: AdminVenue?
+    @State private var renaming: AdminVenue?
 
     var body: some View {
         List {
@@ -206,6 +264,7 @@ struct VenuesView: View {
                     Button("Delete", role: .destructive) { deleting = venue }
                 }
                 .contextMenu {
+                    Button("Rename venue…", systemImage: "pencil") { renaming = venue }
                     Button("Delete venue…", systemImage: "trash", role: .destructive) { deleting = venue }
                 }
             }
@@ -218,6 +277,10 @@ struct VenuesView: View {
         .sheet(item: $deleting) { venue in
             DeleteVenueView(api: api, venue: venue) { Task { await load() } }
         }
+        .sheet(item: $renaming) { venue in
+            RenameVenueView(api: api, venue: venue) { _ in Task { await load() } }
+        }
+        .onAppear { Task { await load() } }  // picks up a rename made inside the venue
         .navigationTitle("Venues")
         .navigationDestination(for: AdminVenue.self) { ObjectsView(api: api, venue: $0) }
         .toolbar {
@@ -226,7 +289,6 @@ struct VenuesView: View {
             }
             ToolbarItem(placement: .topBarTrailing) { Button("Lock") { session.lock() } }
         }
-        .task { await load() }
         .refreshable { await load() }
     }
 
@@ -238,6 +300,8 @@ struct VenuesView: View {
 struct ObjectsView: View {
     let api: AdminAPI
     let venue: AdminVenue
+    @State private var title: String?
+    @State private var renamingVenue = false
     @State private var objects: [AdminObjectRow] = []
     @State private var error: String?
     @State private var creating = false
@@ -320,12 +384,13 @@ struct ObjectsView: View {
                 }
             }
         }
-        .navigationTitle(venue.name)
+        .navigationTitle(title ?? venue.name)
         .navigationDestination(for: AdminObjectRow.self) { ObjectDetailView(api: api, venue: venue, objectID: $0.id) }
         .toolbar {
             Button { creating = true } label: { Image(systemName: "plus") }
             NavigationLink { ScoreTestView(api: api, venue: venue, focusObjectID: nil) } label: { Image(systemName: "scope") }
             Menu {
+                Button("Rename venue…", systemImage: "pencil") { renamingVenue = true }
                 Button("Content topics…", systemImage: "list.number") { editingTopics = true }
                 Button("Delete venue…", systemImage: "trash", role: .destructive) { deletingVenue = true }
             } label: { Image(systemName: "ellipsis.circle") }
@@ -333,6 +398,11 @@ struct ObjectsView: View {
         .navigationDestination(isPresented: $editingTopics) { VenueTopicsView(api: api, venue: venue) }
         .sheet(isPresented: $deletingVenue, onDismiss: { if venueDeleted { dismiss() } }) {
             DeleteVenueView(api: api, venue: venue) { venueDeleted = true }  // then back to the venue list
+        }
+        .sheet(isPresented: $renamingVenue) {
+            RenameVenueView(api: api, venue: AdminVenue(id: venue.id, name: title ?? venue.name, city: venue.city)) { renamed in
+                title = renamed.name
+            }
         }
         .sheet(isPresented: $creating, onDismiss: { Task { await load() } }) {
             NewObjectView(api: api, venue: venue)

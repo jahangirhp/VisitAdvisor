@@ -1574,3 +1574,32 @@ def test_photo_thumbnail_and_inventory_details_for_staff_lists(setup):
     ).json()["objects"][0]
     assert (row["creator"], row["year"]) == ("Joan", "1992")
     assert row["first_photo_id"] == photo_id
+
+
+def test_admin_renames_a_venue(setup):
+    client, _, db, *_ = setup
+    db["locations"].rows[0].update(
+        slug="museum",
+        type="museum",
+        created_at=datetime.now(UTC),
+        updated_at=datetime.now(UTC),
+        city="Maastricht",
+    )
+    path = f"/api/v1/admin/venues/{LOCATION}"
+    assert client.patch(path, json={"name": "New name"}).status_code == 401
+    assert client.patch(path, headers=HEADERS, json={"name": " "}).status_code == 422
+    renamed = client.patch(path, headers=HEADERS, json={"name": "  Joan's house "})
+    assert renamed.status_code == 200, renamed.text
+    assert renamed.json() == {
+        "id": LOCATION,
+        "name": "Joan's house",
+        "city": "Maastricht",
+    }
+    moved = client.patch(
+        path, headers=HEADERS, json={"name": "Joan's house", "city": ""}
+    )
+    assert moved.json()["city"] is None
+    other = f"/api/v1/admin/venues/{OTHER_LOCATION}"
+    assert client.patch(other, headers=HEADERS, json={"name": "X"}).status_code == 404
+    # Objects are untouched and the venue still reads normally.
+    assert client.get(path + "/objects", headers=HEADERS).status_code == 200

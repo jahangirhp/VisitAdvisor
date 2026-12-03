@@ -133,6 +133,31 @@ async def create_venue(
     )
 
 
+class VenueRename(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    name: NonBlank = Field(max_length=300)
+    city: str | None = Field(default=None, max_length=200)
+
+
+@router.patch("/venues/{location_id}")
+async def rename_venue(
+    location_id: str, data: VenueRename, database: Database
+) -> dict[str, Any]:
+    """Change a venue's name (and city). Its id, objects and photos stay; the
+    visitor download gets the new name with its next version."""
+    location_id = validate_id(location_id)
+    changes: dict[str, Any] = {"name": data.name, "updated_at": datetime.now(UTC)}
+    if "city" in data.model_fields_set:
+        changes["city"] = (data.city or "").strip() or None
+    result = await database["locations"].update_one(
+        {"_id": ObjectId(location_id)}, {"$set": changes}
+    )
+    if result.matched_count == 0:
+        raise ApplicationError("VENUE_NOT_FOUND", "Venue not found.", 404)
+    row = await database["locations"].find_one({"_id": ObjectId(location_id)})
+    return {"id": location_id, "name": row["name"], "city": row.get("city")}
+
+
 @router.get("/venues")
 async def venues(
     database: Database, offset: Annotated[int, Query(ge=0)] = 0

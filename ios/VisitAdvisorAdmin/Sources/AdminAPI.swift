@@ -254,6 +254,21 @@ struct AdminAPI: Sendable {
 
     /// Hides the venue everywhere (admin, visitor app, downloads). The server
     /// keeps the data and records who deleted it. `confirmName` must match.
+    /// New name (and city) for a venue; its objects, photos and id stay.
+    func renameVenue(venue: String, name: String, city: String?) async throws -> AdminVenue {
+        var request = URLRequest(url: adminURL("venues/\(venue)"))
+        request.httpMethod = "PATCH"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        var body = ["name": name]
+        if let city { body["city"] = city }
+        request.httpBody = try JSONEncoder().encode(body)
+        do {
+            return try JSONDecoder().decode(AdminVenue.self, from: try await send(request))
+        } catch let failure as AdminError where failure.status == 405 || (failure.status == 404 && failure.code == "HTTP_ERROR") {
+            throw AdminError.server(code: "NOT_DEPLOYED", message: "The server cannot rename venues yet. Deploy the latest server code first.", status: 404)
+        }
+    }
+
     func deleteVenue(venue: String, confirmName: String, deletedBy: String) async throws {
         var request = URLRequest(url: adminURL("venues/\(venue)/delete"))
         request.httpMethod = "POST"
