@@ -1027,6 +1027,21 @@ async def set_object_topics(
     )
 
 
+class TopicRename(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    label: NonBlank = Field(max_length=60)
+
+
+@router.patch(ContentPath + "/topics/{key}")
+async def rename_object_topic(
+    location_id: str, object_id: str, key: str, data: TopicRename, database: Database
+) -> dict[str, Any]:
+    """Rename one of this object's own topics; its written text stays."""
+    return await ContentService(database).rename_object_topic(
+        validate_id(location_id), validate_id(object_id), key, data.label
+    )
+
+
 class TranslateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     languages: list[Literal["nl", "de", "fr"]] | None = Field(

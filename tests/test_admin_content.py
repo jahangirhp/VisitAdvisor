@@ -553,6 +553,28 @@ def test_photo_and_object_topics(content):
     assert "identification" not in names  # same photo: not read again
 
 
+def test_object_topic_rename_keeps_its_text(content):
+    client, db, _ = content
+    state = client.put(
+        CONTENT + "/topics", headers=HEADERS, json={"labels": ["How it works"]}
+    ).json()
+    key = next(t["key"] for t in state["topics"] if t["object_only"])
+    renamed = client.patch(
+        CONTENT + f"/topics/{key}", headers=HEADERS, json={"label": "  How it prints "}
+    )
+    assert renamed.status_code == 200, renamed.text
+    own = [t for t in renamed.json()["topics"] if t["object_only"]]
+    assert [(t["key"], t["label"]) for t in own] == [(key, "How it prints")]
+    clash = client.patch(
+        CONTENT + f"/topics/{key}", headers=HEADERS, json={"label": "history"}
+    )
+    assert clash.json()["error"]["code"] == "DUPLICATE_TOPIC"
+    missing = client.patch(
+        CONTENT + "/topics/nope", headers=HEADERS, json={"label": "X"}
+    )
+    assert missing.status_code == 404
+
+
 def test_package_guide_includes_object_topics():
     from app.modules.knowledge.topics import DEFAULT_TOPICS, all_topics, guide_content
 

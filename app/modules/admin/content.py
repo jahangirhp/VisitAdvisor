@@ -364,6 +364,32 @@ class ContentService:
         )
         return await self.state(location_id, object_id)
 
+    async def rename_object_topic(
+        self, location_id: str, object_id: str, key: str, label: str
+    ) -> dict[str, Any]:
+        """New name for one of this object's own topics. The key stays, so the
+        text already written for the topic stays with it."""
+        obj = await self._object(location_id, object_id)
+        label = " ".join(label.split())[:60]
+        topics = object_topics(obj)
+        target = next((t for t in topics if t.key == key), None)
+        if target is None:
+            raise ApplicationError("TOPIC_NOT_FOUND", "Topic not found.", 404)
+        others = {t.label.lower() for t in await venue_topics(self.db, location_id)}
+        others |= {t.label.lower() for t in topics if t.key != key}
+        if not label or label.lower() in others:
+            raise ApplicationError(
+                "DUPLICATE_TOPIC", f"“{label}” is already a topic.", 422
+            )
+        renamed = [
+            t.model_copy(update={"label": label}) if t.key == key else t for t in topics
+        ]
+        await self.objects.update_one(
+            {"_id": obj["_id"]},
+            {"$set": {"object_topics": [t.model_dump() for t in renamed]}},
+        )
+        return await self.state(location_id, object_id)
+
     async def research(
         self,
         location_id: str,

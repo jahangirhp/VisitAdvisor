@@ -249,13 +249,21 @@ struct ObjectContentSections: View {
             Section {
                 ForEach(Array(topics.enumerated()), id: \.element.id) { index, topic in
                     HStack {
-                        Text("\(index + 1) · \(topic.label)")
-                        Spacer()
                         if topic.objectOnly == true {
+                            NavigationLink {
+                                NewObjectTopicView(initial: topic.label) { label in
+                                    renameObjectTopic(key: topic.key ?? topic.label, label: label)
+                                }
+                            } label: {
+                                Text("\(index + 1) · \(topic.label)")
+                            }
                             Button(role: .destructive) { removeObjectTopic(topic.label) } label: {
                                 Image(systemName: "minus.circle")
                             }
                             .buttonStyle(.borderless)
+                        } else {
+                            Text("\(index + 1) · \(topic.label)")
+                            Spacer()
                         }
                     }
                     .foregroundStyle(.secondary)
@@ -266,7 +274,7 @@ struct ObjectContentSections: View {
             } header: {
                 Text("Topics to write")
             } footer: {
-                Text("Tap Write with AI above: it writes a short intro and one text per topic. You then check them and tap Approve.")
+                Text("Tap Write with AI above: it writes a short intro and one text per topic. You then check them and tap Approve. Tap this object's own topics to rename them; the venue's topics are renamed under ⋯ → Content topics in the venue.")
             }
         }
 
@@ -323,8 +331,19 @@ struct ObjectContentSections: View {
                                 ? "Not written yet. Tap Rewrite with AI to fill it."
                                 : "Not written: the accepted sources don't support it. Accept more sources and rewrite.")
                     if topic.objectOnly == true {
-                        Button("Remove “\(topic.label)”", role: .destructive) { removeObjectTopic(topic.label) }
-                            .font(.caption)
+                        HStack(spacing: 20) {
+                            NavigationLink {
+                                NewObjectTopicView(initial: topic.label) { label in
+                                    renameObjectTopic(key: key, label: label)
+                                }
+                            } label: {
+                                Label("Rename", systemImage: "pencil")
+                            }
+                            .fixedSize()
+                            Button("Remove", role: .destructive) { removeObjectTopic(topic.label) }
+                                .buttonStyle(.borderless)
+                        }
+                        .font(.caption)
                     }
                 }
                 if objectTopicLabels.count < 2 {
@@ -465,6 +484,10 @@ struct ObjectContentSections: View {
         (state?.topics ?? []).filter { $0.objectOnly == true }.map(\.label)
     }
 
+    private func renameObjectTopic(key: String, label: String) {
+        run("Renaming topic…") { try await api.renameObjectTopic(venue: venueID, object: objectID, key: key, label: label) }
+    }
+
     private func removeObjectTopic(_ label: String) {
         setObjectTopics(objectTopicLabels.filter { $0 != label })
     }
@@ -591,7 +614,10 @@ struct EditSectionView: View {
 }
 
 /// A topic for this object only, such as "How it works".
+/// Name for one of this object's own topics: a new one, or a new name for an
+/// existing one (`initial` set; its written text is kept).
 struct NewObjectTopicView: View {
+    var initial: String? = nil
     let add: (String) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var label = ""
@@ -605,18 +631,24 @@ struct NewObjectTopicView: View {
                     .submitLabel(.done)
                     .onSubmit(addAndClose)
             } footer: {
-                Text("It's added to this object's spoken menu. Then tap Rewrite with AI to write it, or open it and write it yourself.")
+                Text(initial == nil
+                     ? "It's added to this object's spoken menu. Then tap Rewrite with AI to write it, or open it and write it yourself."
+                     : "Only the name in the spoken menu changes; the text written for this topic stays.")
             }
         }
-        .navigationTitle("New topic")
+        .navigationTitle(initial == nil ? "New topic" : "Rename topic")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Button("Add", action: addAndClose).bold()
-                    .disabled(label.trimmingCharacters(in: .whitespaces).isEmpty)
+                Button(initial == nil ? "Add" : "Save", action: addAndClose).bold()
+                    .disabled(label.trimmingCharacters(in: .whitespaces).isEmpty
+                              || label.trimmingCharacters(in: .whitespaces) == initial)
             }
         }
-        .onAppear { focused = true }
+        .onAppear {
+            if let initial, label.isEmpty { label = initial }
+            focused = true
+        }
     }
 
     private func addAndClose() {

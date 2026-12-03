@@ -468,6 +468,11 @@ struct AdminAPI: Sendable {
         try await contentRequest(contentURL(venue, object, "/topics"), method: "PUT", body: ["labels": labels])
     }
 
+    /// New name for one of this object's own topics; its text stays.
+    func renameObjectTopic(venue: String, object: String, key: String, label: String) async throws -> ContentState {
+        try await contentRequest(contentURL(venue, object, "/topics/\(key)"), method: "PATCH", body: ["label": label])
+    }
+
     func editContent(venue: String, object: String, changes: [String: Any]) async throws -> ContentState {
         try await contentRequest(contentURL(venue, object), method: "PATCH", body: changes)
     }
