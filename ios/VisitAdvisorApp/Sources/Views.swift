@@ -549,8 +549,17 @@ struct DiagnosticsView: View {
                 }
                 Section("Raw scores (raw cosine / planar geometry)") {
                     ForEach(model.topCandidates, id: \.exhibitID) { candidate in
-                        LabeledContent(String(candidate.exhibitID.suffix(8)),
-                                       value: candidate.score.formatted(.number.precision(.fractionLength(3))))
+                        LabeledContent {
+                            Text(candidate.score.formatted(.number.precision(.fractionLength(3))))
+                        } label: {
+                            Text(model.content(for: candidate.exhibitID)?.name ?? String(candidate.exhibitID.suffix(8)))
+                            if !candidate.coverageReady {
+                                // The reason a high score is still not suggested.
+                                Text(candidate.profile == .planar ? "Not suggested: no prepared photo"
+                                     : "Not suggested: needs 2 photos with confirmed, different angles")
+                                    .foregroundStyle(.orange)
+                            }
+                        }
                     }
                 }
             }
