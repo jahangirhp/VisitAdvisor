@@ -552,7 +552,7 @@ struct DiagnosticsView: View {
                         LabeledContent {
                             Text(candidate.score.formatted(.number.precision(.fractionLength(3))))
                         } label: {
-                            Text(model.content(for: candidate.exhibitID)?.name ?? String(candidate.exhibitID.suffix(8)))
+                            Text(String(candidate.exhibitID.suffix(8)))
                             if !candidate.coverageReady {
                                 // The reason a high score is still not suggested.
                                 Text(candidate.profile == .planar ? "Not suggested: no prepared photo"
