@@ -46,8 +46,17 @@ echo "2/4 Starting version $SERVICE-$SUFFIX (no traffic yet)"
 gcloud run deploy "$SERVICE" --image "$IMAGE" --region "$REGION" --project "$PROJECT" \
   --revision-suffix "$SUFFIX" --no-traffic --tag preview --quiet
 
-URL=$(gcloud run services describe "$SERVICE" --region "$REGION" --project "$PROJECT" \
-  --format='value(status.traffic[].url)' | tr ';' '\n' | grep 'preview---' | head -1)
+# The tagged version's address is the service address with "preview---" in
+# front. (Reading it from the traffic list failed silently: no match made the
+# script stop here, so traffic was never moved.)
+SERVICE_URL=$(gcloud run services describe "$SERVICE" --region "$REGION" --project "$PROJECT" \
+  --format='value(status.url)')
+URL="${SERVICE_URL/https:\/\//https://preview---}"
+if [ -z "$SERVICE_URL" ] || [ "$URL" = "$SERVICE_URL" ]; then
+  echo "Could not find the service address. The new version runs without traffic." >&2
+  echo "Move traffic by hand: gcloud run services update-traffic $SERVICE --region $REGION --to-revisions $SERVICE-$SUFFIX=100" >&2
+  exit 1
+fi
 echo "3/4 Checking $URL"
 # A version without traffic is asleep: its first answer waits for the
 # recognition model to load (about a minute). Keep asking for up to 4 minutes.
@@ -66,7 +75,10 @@ for path in /health /health/database; do
 done
 
 echo "4/4 Moving all traffic to $SERVICE-$SUFFIX"
-gcloud run services update-traffic "$SERVICE" --region "$REGION" --project "$PROJECT" \
-  --to-revisions "$SERVICE-$SUFFIX=100" --quiet
+if ! gcloud run services update-traffic "$SERVICE" --region "$REGION" --project "$PROJECT" \
+  --to-revisions "$SERVICE-$SUFFIX=100" --quiet; then
+  echo "Moving traffic failed. Retry: gcloud run services update-traffic $SERVICE --region $REGION --to-revisions $SERVICE-$SUFFIX=100" >&2
+  exit 1
+fi
 echo "Done. Roll back with:"
 echo "  gcloud run services update-traffic $SERVICE --region $REGION --to-revisions <previous-revision>=100"
