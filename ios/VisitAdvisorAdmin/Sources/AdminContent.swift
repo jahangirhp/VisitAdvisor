@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 // MARK: - Models (GET /admin/venues/{id}/objects/{id}/content)
 
@@ -603,13 +604,21 @@ struct EditSectionView: View {
             .navigationTitle(target.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Save") { save(trimmed); dismiss() }
-                        .bold()
-                        .disabled(trimmed.isEmpty || trimmed == target.text)
+                ToolbarItem(placement: .topBarTrailing) { saveButton }
+                // Also right above the keyboard, so Save is always in reach.
+                ToolbarItemGroup(placement: .keyboard) {
+                    Button("Hide keyboard") { focused = false }
+                    Spacer()
+                    saveButton
                 }
             }
             .onAppear { focused = true }
+    }
+
+    private var saveButton: some View {
+        Button("Save") { save(trimmed); dismiss() }
+            .bold()
+            .disabled(trimmed.isEmpty || trimmed == target.text)
     }
 }
 
@@ -733,11 +742,14 @@ struct VenueTopicsView: View {
         }
         .navigationTitle("Content topics")
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) { EditButton() }
-            ToolbarItem(placement: .bottomBar) {
-                Button(saving ? "Saving…" : saved ? "Saved" : "Save topics") { Task { await save() } }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(saving || saved || topics.isEmpty || topics.contains { $0.label.trimmingCharacters(in: .whitespaces).isEmpty })
+            // Top bar, not bottom bar: the keyboard covered a bottom Save button.
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                EditButton()
+                saveButton.bold()
+            }
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                saveButton.bold()
             }
         }
         .task {
@@ -748,6 +760,14 @@ struct VenueTopicsView: View {
                 loaded = true
             } catch { self.error = error.localizedDescription }
         }
+    }
+
+    private var saveButton: some View {
+        Button(saving ? "Saving…" : saved ? "Saved" : "Save") {
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+            Task { await save() }
+        }
+        .disabled(saving || saved || topics.isEmpty || topics.contains { $0.label.trimmingCharacters(in: .whitespaces).isEmpty })
     }
 
     private func save() async {
