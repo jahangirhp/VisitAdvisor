@@ -45,6 +45,17 @@ WIKI_RESULTS = 2
 log = logging.getLogger("visitadvisor.ai")
 
 
+def no_thinking(model: str) -> dict[str, Any]:
+    """The lowest thinking setting for short structured answers.
+
+    Gemini 2.x takes a token budget (0 = off); Gemini 3 and later take a
+    level, where "minimal" is the lowest (a zero budget is not accepted).
+    """
+    if model.startswith("gemini-2"):
+        return {"thinkingBudget": 0}
+    return {"thinkingLevel": "minimal"}
+
+
 def inline_schema(schema: dict[str, Any]) -> dict[str, Any]:
     """Pydantic's schema with every $ref replaced by its definition."""
     defs = schema.get("$defs", {})

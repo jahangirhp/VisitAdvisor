@@ -106,3 +106,15 @@ def test_gemini_request_error_falls_back_to_openai() -> None:
 def test_without_backup_the_failure_is_reported() -> None:
     with pytest.raises(GenerationFailure, match="INVALID_GENERATION"):
         asyncio.run(read_label(gemini(None), "x"))
+
+
+def test_gemini_3_models_get_a_thinking_level_not_a_budget() -> None:
+    from app.modules.knowledge.free import no_thinking
+
+    assert no_thinking("gemini-2.5-flash") == {"thinkingBudget": 0}
+    assert no_thinking("gemini-3.5-flash-lite") == {"thinkingLevel": "minimal"}
+    seen: list = []
+    ai = gemini(json.dumps(LABEL), seen=seen)
+    ai.model = "gemini-3.5-flash-lite"
+    asyncio.run(read_label(ai, "Sunny day"))
+    assert seen[0]["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "minimal"}

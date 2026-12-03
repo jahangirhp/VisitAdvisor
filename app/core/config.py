@@ -30,7 +30,9 @@ class Settings(BaseSettings):
     # GEMINI_API_KEY is set (free tier), else OpenAI.
     content_ai: Literal["auto", "openai", "gemini"] = "auto"
     gemini_api_key: SecretStr | None = None
-    gemini_model: str = Field(default="gemini-2.5-flash", min_length=1)
+    # gemini-2.5-flash is closed to new API keys (Dec 2026); Google's suggested
+    # replacement. Any Gemini model can be set with GEMINI_MODEL.
+    gemini_model: str = Field(default="gemini-3.5-flash-lite", min_length=1)
     # Private bucket for training footage from the VA Capture app.
     dataset_bucket: str | None = None
     embedding_model: str = Field(default="text-embedding-3-small", min_length=1)

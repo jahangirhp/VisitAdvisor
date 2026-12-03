@@ -17,7 +17,12 @@ from typing import Any, Literal, Protocol, TypeVar
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from app.modules.knowledge.free import gemini_call, inline_schema, response_text
+from app.modules.knowledge.free import (
+    gemini_call,
+    inline_schema,
+    no_thinking,
+    response_text,
+)
 from app.modules.knowledge.provider import GenerationFailure
 from app.modules.knowledge.topics import ContentTopic, topic_key
 
@@ -168,7 +173,7 @@ class GeminiJson:
                 "temperature": 0.2,
                 # Short structured answers: no "thinking", which on 2.5 models
                 # spends the same token budget and can leave the answer empty.
-                "thinkingConfig": {"thinkingBudget": 0},
+                "thinkingConfig": no_thinking(self.model),
             },
         }
         data = await gemini_call(self.http, self.model, payload)
