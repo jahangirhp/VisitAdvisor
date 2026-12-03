@@ -75,10 +75,13 @@ for path in /health /health/database; do
 done
 
 echo "4/4 Moving all traffic to $SERVICE-$SUFFIX"
+# "Latest" (the version just checked), not a pinned name: a pinned service
+# leaves every later change (a setting via `gcloud run services update`, a
+# console edit) on a new version with 0% traffic until someone moves it.
 if ! gcloud run services update-traffic "$SERVICE" --region "$REGION" --project "$PROJECT" \
-  --to-revisions "$SERVICE-$SUFFIX=100" --quiet; then
-  echo "Moving traffic failed. Retry: gcloud run services update-traffic $SERVICE --region $REGION --to-revisions $SERVICE-$SUFFIX=100" >&2
+  --to-latest --quiet; then
+  echo "Moving traffic failed. Retry: gcloud run services update-traffic $SERVICE --region $REGION --to-latest" >&2
   exit 1
 fi
-echo "Done. Roll back with:"
+echo "Done. Roll back with (then run --to-latest again after the fix):"
 echo "  gcloud run services update-traffic $SERVICE --region $REGION --to-revisions <previous-revision>=100"
