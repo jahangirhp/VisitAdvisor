@@ -785,12 +785,19 @@ struct ObjectDetailView: View {
                     }
                     if detail.stale { Text("Details changed since the last preparation.").font(.caption).foregroundStyle(.orange) }
                 }
-                Section("Saved photos") {
+                Section {
                     if detail.photos.isEmpty { Text("No photos yet.").foregroundStyle(.secondary) }
                     ForEach(detail.photos) { photo in
                         SavedPhotoRow(api: api, venueID: venue.id, objectID: objectID, photo: photo,
                                       toggle: { Task { await setPhotoEnabled(photo, enabled: photo.isDisabled) } },
-                                      delete: { deletingPhoto = photo })
+                                      delete: { deletingPhoto = photo },
+                                      confirmAngle: { confirmed in Task { await confirmAngle(photo, confirmed) } })
+                    }
+                } header: {
+                    Text("Saved photos")
+                } footer: {
+                    if let warning = angleWarning(detail) {
+                        Text(warning).foregroundStyle(.orange)
                     }
                 }
                 ObjectContentSections(api: api, venueID: venue.id, objectID: objectID, state: $content) { found in
@@ -862,6 +869,25 @@ struct ObjectDetailView: View {
         catch { self.error = error.localizedDescription }
     }
 
+    /// 3D objects: visitors' phones suggest them only with two confirmed,
+    /// different angles (2D artworks only need one photo).
+    private func angleWarning(_ detail: AdminObjectDetail) -> String? {
+        guard !ObjectKind.flat.types.contains(detail.type.lowercased()) else { return nil }
+        let photos = detail.photos.filter { !$0.isDisabled }
+        let angles = Set(photos.compactMap { $0.countedAngle?.lowercased() })
+        guard angles.count < 2, !photos.isEmpty else { return nil }
+        return "Visitors' phones won't suggest this 3D object yet: it needs at least two photos with confirmed, different angles (\(angles.count) now). Tap “Confirm: taken from …” on photos that really show that side."
+    }
+
+    private func confirmAngle(_ photo: AdminPhoto, _ confirmed: Bool) async {
+        working = true
+        defer { working = false }
+        do {
+            try await api.confirmAngle(venue: venue.id, object: objectID, photo: photo.id, confirmed: confirmed)
+            await load()
+        } catch { self.error = error.localizedDescription }
+    }
+
     private func setPhotoEnabled(_ photo: AdminPhoto, enabled: Bool) async {
         do { try await api.setPhotoEnabled(venue: venue.id, object: objectID, photo: photo.id, enabled: enabled); await load() }
         catch { self.error = error.localizedDescription }
@@ -893,6 +919,7 @@ struct SavedPhotoRow: View {
     let photo: AdminPhoto
     var toggle: () -> Void = {}
     var delete: () -> Void = {}
+    var confirmAngle: (Bool) -> Void = { _ in }
     @State private var image: UIImage?
     @State private var mask: UIImage?
     @State private var showMask = false
@@ -908,6 +935,18 @@ struct SavedPhotoRow: View {
             .opacity(photo.isDisabled ? 0.4 : 1)
             VStack(alignment: .leading, spacing: 4) {
                 Text(photo.viewpoint ?? "Unlabelled").font(.subheadline)
+                if photo.hasRequestedAngle {
+                    if photo.countedAngle != nil {
+                        Label("Angle confirmed", systemImage: "checkmark.seal.fill")
+                            .font(.caption).foregroundStyle(.green)
+                    } else {
+                        Button { confirmAngle(true) } label: {
+                            Label("Confirm: taken from \(photo.viewpoint ?? "this angle")", systemImage: "checkmark.seal")
+                        }
+                        .font(.caption).buttonStyle(.borderless)
+                        .disabled(photo.isDisabled)
+                    }
+                }
                 Text(photo.isDisabled ? "Disabled — not used for recognition" : photo.preparationLabel).font(.caption)
                     .foregroundStyle(photo.isDisabled ? .orange : photo.hasMask ? .blue : .secondary)
                 if photo.hasMask {
