@@ -3,21 +3,30 @@ import SwiftUI
 
 // MARK: - Guide test (the visitor app's narrator, unchanged)
 
-/// What a visitor would get for this object: the same `ExhibitContent` the
-/// visitor app builds from the offline package, made here from the object's
-/// current texts (drafts included, so staff can listen before approving).
+/// What a visitor gets for this object: the same `ExhibitContent` the
+/// visitor app builds from the offline package, following the server's rules
+/// (approved English text; a translation only when approved; topics in the
+/// venue's order, only those with text; the description when there are none).
 enum GuideTestContent {
     struct Result {
         let exhibit: ExhibitContent
-        /// Where the test differs from what visitors hear today.
+        /// Why the guide says less than the Content screen shows.
         let notes: [String]
     }
 
-    static func make(detail: AdminObjectDetail, state: ContentState?) -> Result {
+    static func make(detail: AdminObjectDetail, state: ContentState?, includeDrafts: Bool) -> Result {
         var notes: [String] = []
-        let sections = state?.content?.sections
+        let approved = state?.content?.approved == true
+        let sections = (approved || includeDrafts) ? state?.content?.sections : nil
         var intro = (sections?.summary ?? sections?.introduction)?.text
         var topics: [ExhibitContent.Topic] = []
+        if state?.content == nil {
+            notes.append("No guide text yet: visitors hear the name and the short description only.")
+        } else if !approved {
+            notes.append(includeDrafts
+                         ? "Playing the unapproved draft. Visitors don't hear it until you approve it."
+                         : "The text is not approved yet, so visitors hear the name and the short description only. Turn on “Play the draft” to hear it, or approve it.")
+        }
         if let sections {
             if sections.topics.isEmpty {
                 // Content written before topics existed (as the server packages it).
@@ -28,33 +37,41 @@ enum GuideTestContent {
                     if let text { topics.append(.init(key: key, label: label, text: text)) }
                 }
             } else {
-                for topic in state?.topics ?? [] {
+                var missing: [String] = []
+                let offered = state?.topics ?? []
+                for topic in offered {
                     let key = topic.key ?? topic.label
                     if let text = sections.topics.first(where: { $0.key == key })?.text, !text.isEmpty {
                         topics.append(.init(key: key, label: topic.label, text: text))
+                    } else {
+                        missing.append(topic.label)
                     }
+                }
+                let keys = Set(offered.map { $0.key ?? $0.label })
+                let unused = sections.topics.filter { !keys.contains($0.key) && !$0.text.isEmpty }
+                    .map { $0.key.replacingOccurrences(of: "_", with: " ").capitalized }
+                if !missing.isEmpty {
+                    notes.append("Not written for this object, so not offered: \(ListFormatter.localizedString(byJoining: missing)). Use Rewrite with AI on the object's Content to write them.")
+                }
+                if !unused.isEmpty {
+                    notes.append("Written under topics the venue no longer has, so visitors don't hear them: \(ListFormatter.localizedString(byJoining: unused)).")
                 }
             }
         }
-        if state?.content == nil {
-            notes.append("No guide text yet: the guide reads the short description instead.")
-        } else if state?.content?.approved != true {
-            notes.append("Draft: visitors hear this text only after you approve it.")
-        }
         var language = "en"
         let wanted = NarratorSettings.languageCode
-        if wanted != "en" {
+        if wanted != "en", sections != nil {
             let name = GuidePhrases.languages.first { $0.id.hasPrefix(wanted) }?.name ?? wanted
-            if let translation = state?.translations[wanted], let texts = translation.content,
-               (texts.summary ?? texts.introduction) != nil || !texts.topics.isEmpty {
+            if let translation = state?.translations[wanted], translation.status == "approved" || includeDrafts,
+               let texts = translation.content, (texts.summary ?? texts.introduction) != nil || !texts.topics.isEmpty {
                 intro = texts.summary ?? texts.introduction
                 topics = texts.topics.filter { !$0.text.isEmpty }.map { .init(key: $0.key, label: $0.label, text: $0.text) }
                 language = wanted
                 if translation.status != "approved" {
-                    notes.append("The \(name) text is \(translation.status): visitors hear English until it is approved.")
+                    notes.append("Playing the unapproved \(name) draft. Visitors hear English until it is approved.")
                 }
             } else {
-                notes.append("No \(name) text yet: visitors hear this object in English.")
+                notes.append("No approved \(name) text: visitors hear this object in English.")
             }
         }
         let creator = detail.creator.flatMap { $0.isEmpty ? nil : $0 }
@@ -81,6 +98,7 @@ struct GuideTestView: View {
     @State private var content: GuideTestContent.Result?
     @State private var status: String?
     @State private var showSettings = false
+    @State private var includeDrafts = false
 
     var body: some View {
         NavigationStack {
@@ -103,8 +121,8 @@ struct GuideTestView: View {
                     Section {
                         if exhibit.topics.isEmpty {
                             Text(exhibit.description?.isEmpty == false
-                                 ? "No topic texts yet, so the guide only offers the short description."
-                                 : "No topic texts or description yet: the guide can only say the name.")
+                                 ? "No topics to offer: after the name\(exhibit.intro == nil ? "" : " and intro") the guide offers the short description."
+                                 : "No topics to offer: the guide says the name\(exhibit.intro == nil ? "" : " and the intro") only. See below why.")
                                 .font(.callout).foregroundStyle(.orange)
                         } else {
                             ForEach(Array(exhibit.topics.enumerated()), id: \.element.key) { index, topic in
@@ -150,7 +168,15 @@ struct GuideTestView: View {
                     Text("The same settings visitors have. After changing them, tap Start again.")
                 }
                 if let notes = content?.notes, !notes.isEmpty {
-                    Section("Note") { ForEach(notes, id: \.self) { Text($0).font(.callout) } }
+                    Section("Why the guide says less") { ForEach(notes, id: \.self) { Text($0).font(.callout) } }
+                }
+                if hasDrafts {
+                    Section {
+                        Toggle("Play the draft", isOn: $includeDrafts)
+                            .onChange(of: includeDrafts) { Task { await restart() } }
+                    } footer: {
+                        Text("Off: exactly what visitors hear now. On: also unapproved texts and translations.")
+                    }
                 }
             }
             .navigationTitle(detail.name)
@@ -165,6 +191,12 @@ struct GuideTestView: View {
             .task { await start() }
             .onDisappear { finish() }
         }
+    }
+
+    /// Unapproved English or translated text exists.
+    private var hasDrafts: Bool {
+        guard let state, let content = state.content else { return false }
+        return !content.approved || state.translations.values.contains { $0.content != nil && $0.status != "approved" }
     }
 
     private var phaseText: String {
@@ -190,7 +222,7 @@ struct GuideTestView: View {
 
     /// Same set-up as a visit in the visitor app, then "the object was recognised".
     private func start() async {
-        let made = GuideTestContent.make(detail: detail, state: state)
+        let made = GuideTestContent.make(detail: detail, state: state, includeDrafts: includeDrafts)
         content = made
         let aiVoice = NarratorSettings.naturalVoice
         if NarratorSettings.useNaturalVoice, AIVoice.isAvailable(aiVoice), !AIVoice.isReady(aiVoice) {
