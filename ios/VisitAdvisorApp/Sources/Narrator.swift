@@ -563,6 +563,8 @@ struct NarratorSettingsView: View {
     @AppStorage(NarratorSettings.engineKey) private var engine = NarratorSettings.defaultEngine
     @AppStorage(NarratorSettings.naturalVoiceKey) private var naturalVoiceID = NarratorSettings.defaultNaturalVoice
     @State private var naturalTester: NaturalSpeechPlayer?
+    @State private var sampleTask: Task<Void, Never>?
+    @State private var migrating = false
 
     private var languages: [String] {
         Array(Set(allVoices.map(\.language) + [language])).sorted {
@@ -600,72 +602,55 @@ struct NarratorSettingsView: View {
                      : "Ask questions like “Who made this?”. Answers come from the venue's approved texts, offline. "
                         + QuestionAnswering.onDeviceModelStatus)
             }
-            if language.hasPrefix("en") {
-                Section {
+            Section {
+                Picker("Guide language", selection: $language) {
+                    ForEach(GuidePhrases.languages, id: \.id) { Text($0.name).tag($0.id) }
+                }
+                .onChange(of: language) { voiceID = ""; playSample() }
+                .onAppear {
+                    // Older versions stored any voice language; keep the guide's four.
+                    if !GuidePhrases.languages.contains(where: { $0.id == language }) { language = NarratorSettings.language }
+                    // Replaces an old Kokoro choice (no sample for that).
+                    if naturalVoiceID != NarratorSettings.naturalVoice { migrating = true; naturalVoiceID = NarratorSettings.naturalVoice }
+                }
+                if language.hasPrefix("en") {
                     Picker("Voice type", selection: $engine) {
                         Text("Natural AI voice").tag("natural")
                         Text("iPhone voice").tag("system")
                     }
                     .pickerStyle(.segmented)
-                    if engine == "natural" {
-                        Picker("AI voice", selection: $naturalVoiceID) {
-                            ForEach(PhononVoices.all, id: \.id) { Text($0.label).tag($0.id) }
+                    .onChange(of: engine) { playSample() }
+                }
+                if usesAI {
+                    Picker("Voice", selection: $naturalVoiceID) {
+                        ForEach(PhononVoices.all, id: \.id) { Text($0.label).tag($0.id) }
+                    }
+                    .onChange(of: naturalVoiceID) { if migrating { migrating = false } else { playSample() } }
+                    PhononVoiceStatusView()
+                } else {
+                    Picker("Voice", selection: $voiceID) {
+                        Text("Best available").tag("")
+                        ForEach(voices, id: \.identifier) { voice in
+                            Text(voice.quality == .premium ? "\(voice.name) (Premium)" : voice.quality == .enhanced ? "\(voice.name) (Enhanced)" : voice.name).tag(voice.identifier)
                         }
-                        .onAppear { naturalVoiceID = NarratorSettings.naturalVoice }  // replaces an old Kokoro choice
-                        PhononVoiceStatusView()
                     }
-                } header: {
-                    Text("Natural AI voice (English)")
-                } footer: {
-                    Text("Built into the app and works offline. It speaks at its own natural pace (the speed slider is for the iPhone voice).")
-                }
-            }
-            Section {
-                Picker("Guide language", selection: $language) {
-                    ForEach(GuidePhrases.languages, id: \.id) { Text($0.name).tag($0.id) }
-                }
-                .onChange(of: language) { voiceID = "" }
-                .onAppear {
-                    // Older versions stored any voice language; keep the guide's four.
-                    if !GuidePhrases.languages.contains(where: { $0.id == language }) { language = NarratorSettings.language }
-                }
-                Picker("Voice", selection: $voiceID) {
-                    Text("Best available").tag("")
-                    ForEach(voices, id: \.identifier) { voice in
-                        Text(voice.quality == .premium ? "\(voice.name) (Premium)" : voice.quality == .enhanced ? "\(voice.name) (Enhanced)" : voice.name).tag(voice.identifier)
+                    .onChange(of: voiceID) { playSample() }
+                    VStack(alignment: .leading) {
+                        Text("Speed")
+                        Slider(value: $rate, in: Double(AVSpeechUtteranceMinimumSpeechRate)...Double(AVSpeechUtteranceMaximumSpeechRate) * 0.75,
+                               onEditingChanged: { editing in if !editing { playSample() } })
                     }
                 }
-                VStack(alignment: .leading) {
-                    Text("Speed")
-                    Slider(value: $rate, in: Double(AVSpeechUtteranceMinimumSpeechRate)...Double(AVSpeechUtteranceMaximumSpeechRate) * 0.75)
-                }
-                Button("Test voice") {
-                    let voice = naturalVoiceID
-                    if engine == "natural", language.hasPrefix("en"), AIVoice.isAvailable(voice) {
-                        let player = naturalTester ?? NaturalSpeechPlayer()
-                        naturalTester = player
-                        player.stop()
-                        Task {
-                            await AIVoice.prepare(voice)
-                            try? await player.speak("This is how your museum guide will sound.", voice: voice)
-                        }
-                        return
-                    }
-                    let synthesizer = tester ?? AVSpeechSynthesizer()
-                    tester = synthesizer
-                    synthesizer.stopSpeaking(at: .immediate)
-                    let utterance = AVSpeechUtterance(string: GuidePhrases.current.testVoice)
-                    utterance.voice = NarratorSettings.voice
-                    utterance.rate = Float(rate)
-                    synthesizer.speak(utterance)
-                }
+                Button { playSample() } label: { Label("Play a sample", systemImage: "play.circle") }
             } header: {
                 Text("Voice")
             } footer: {
-                if !allVoices.isEmpty, !voices.contains(where: { $0.quality == .premium }) {
-                    Text("Tip: download a Premium voice in iPhone Settings › Accessibility › Spoken Content › Voices.")
+                if usesAI {
+                    Text("Natural AI voice: built into the app, works offline and speaks at its own natural pace. Choosing a voice plays a sample.")
+                } else if !allVoices.isEmpty, !voices.contains(where: { $0.quality == .premium }) {
+                    Text("Choosing a voice plays a sample. Tip: download a Premium voice in iPhone Settings › Accessibility › Spoken Content › Voices.")
                 } else {
-                    Text("“Best available” picks the most natural installed voice.")
+                    Text("Choosing a voice plays a sample. “Best available” picks the most natural installed voice.")
                 }
             }
         }
@@ -674,6 +659,41 @@ struct NarratorSettingsView: View {
             // Loading the voice list can be slow; do it off the main thread.
             allVoices = await Task.detached { AVSpeechSynthesisVoice.speechVoices() }.value
         }
+        .onDisappear { stopSample() }
+    }
+
+    /// The natural AI voice is offered for English when it is built in.
+    private var usesAI: Bool {
+        engine == "natural" && language.hasPrefix("en") && AIVoice.isAvailable(naturalVoiceID)
+    }
+
+    /// Says a short sentence in the chosen voice (stopping any earlier sample).
+    private func playSample() {
+        stopSample()
+        if usesAI {
+            let voice = naturalVoiceID
+            let player = naturalTester ?? NaturalSpeechPlayer()
+            naturalTester = player
+            sampleTask = Task {
+                await AIVoice.prepare(voice)
+                guard !Task.isCancelled else { return }
+                try? await player.speak(GuidePhrases.english.testVoice, voice: voice)
+            }
+            return
+        }
+        let synthesizer = tester ?? AVSpeechSynthesizer()
+        tester = synthesizer
+        let utterance = AVSpeechUtterance(string: GuidePhrases.forLanguage(String(language.prefix(2))).testVoice)
+        utterance.voice = voiceID.isEmpty ? NarratorSettings.bestVoice(for: language) : AVSpeechSynthesisVoice(identifier: voiceID)
+        utterance.rate = Float(rate)
+        synthesizer.speak(utterance)
+    }
+
+    private func stopSample() {
+        sampleTask?.cancel()
+        sampleTask = nil
+        naturalTester?.stop()
+        tester?.stopSpeaking(at: .immediate)
     }
 }
 
