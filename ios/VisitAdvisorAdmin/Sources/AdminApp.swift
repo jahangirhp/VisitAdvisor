@@ -818,7 +818,7 @@ struct ObjectDetailView: View {
             Button("Delete permanently", role: .destructive) { Task { await deleteObject() } }
         }
         .sheet(isPresented: $testingGuide) {
-            if let detail { GuideTestView(venueName: venue.name, detail: detail, state: content) }
+            if let detail { GuideTestView(api: api, venueID: venue.id, venueName: venue.name, detail: detail) }
         }
         .confirmationDialog("Delete this photo? It is also removed from recognition. This cannot be undone.",
                             isPresented: Binding(get: { deletingPhoto != nil }, set: { if !$0 { deletingPhoto = nil } }),

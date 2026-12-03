@@ -88,9 +88,12 @@ enum GuideTestContent {
 /// by voice (numbers, topic names, repeat, stop, …) or on screen. Uses the
 /// same Narrator settings screen, including Apple voice vs the AI voice.
 struct GuideTestView: View {
+    let api: AdminAPI
+    let venueID: String
     let venueName: String
     let detail: AdminObjectDetail
-    let state: ContentState?
+    /// The object's texts, read fresh from the server when the test starts.
+    @State private var state: ContentState?
 
     @Environment(\.dismiss) private var dismiss
     @StateObject private var narrator = Narrator()
@@ -222,6 +225,11 @@ struct GuideTestView: View {
 
     /// Same set-up as a visit in the visitor app, then "the object was recognised".
     private func start() async {
+        if let fresh = try? await api.content(venue: venueID, object: detail.id) {
+            state = fresh
+        } else if state == nil {
+            status = "Couldn't read this object's texts from the server; check the connection and tap Start again."
+        }
         let made = GuideTestContent.make(detail: detail, state: state, includeDrafts: includeDrafts)
         content = made
         let aiVoice = NarratorSettings.naturalVoice
