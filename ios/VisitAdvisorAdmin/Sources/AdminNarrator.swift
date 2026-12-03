@@ -99,6 +99,24 @@ struct GuideTestView: View {
                             Button("\(index + 1). \(topic.label)") { narrator.select(topic) }
                         }
                     }
+                } else if let exhibit = content?.exhibit {
+                    Section {
+                        if exhibit.topics.isEmpty {
+                            Text(exhibit.description?.isEmpty == false
+                                 ? "No topic texts yet, so the guide only offers the short description."
+                                 : "No topic texts or description yet: the guide can only say the name.")
+                                .font(.callout).foregroundStyle(.orange)
+                        } else {
+                            ForEach(Array(exhibit.topics.enumerated()), id: \.element.key) { index, topic in
+                                Text("\(index + 1). \(topic.label)")
+                            }
+                        }
+                        Button { narrator.handle(.more, alsoInView: []) } label: { Label("Ask me the menu", systemImage: "list.bullet") }
+                    } header: {
+                        Text("Topics the guide offers")
+                    } footer: {
+                        Text("Visitors say “tell me more” to hear the menu again.")
+                    }
                 }
                 Section {
                     Button { replay() } label: { Label("Start again", systemImage: "arrow.counterclockwise") }
