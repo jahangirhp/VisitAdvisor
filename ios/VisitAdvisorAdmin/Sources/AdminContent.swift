@@ -705,6 +705,7 @@ struct TextPreview: View {
 struct VenueTopicsView: View {
     let api: AdminAPI
     let venue: AdminVenue
+    @Environment(\.dismiss) private var dismiss
     @State private var topics: [VenueTopic] = []
     @State private var loaded = false
     @State private var saving = false
@@ -777,6 +778,7 @@ struct VenueTopicsView: View {
             topics = try await api.setVenueTopics(venue: venue.id, topics: topics)
             lastSaved = topics
             error = nil
+            dismiss()  // saved: back to the venue
         } catch {
             self.error = error.localizedDescription
         }
