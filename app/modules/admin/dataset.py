@@ -123,6 +123,10 @@ class DatasetService:
     def __init__(self, database: Any) -> None:
         self.db = database
         self.clips = database["dataset_clips"]
+        # Agreement and train/test role, one document per venue. Kept out of the
+        # venue record itself: its model is strict, and an extra field there
+        # made every venue read fail (e.g. creating objects returned 500).
+        self.settings = database["venue_datasets"]
 
     async def _venue(self, location_id: str) -> dict[str, Any]:
         venue = await self.db["locations"].find_one({"_id": ObjectId(location_id)})
@@ -130,9 +134,21 @@ class DatasetService:
             raise ApplicationError("LOCATION_NOT_FOUND", "Venue not found.", 404)
         return venue
 
+    async def _settings(self, venue: dict[str, Any]) -> dict[str, Any]:
+        location_id = str(venue["_id"])
+        stored = await self.settings.find_one({"location_id": location_id})
+        if stored is None and venue.get("dataset"):
+            # Move settings saved by the first version out of the venue record.
+            stored = {"location_id": location_id, **venue["dataset"]}
+            await self.settings.insert_one(dict(stored))
+            await self.db["locations"].update_one(
+                {"_id": venue["_id"]}, {"$unset": {"dataset": ""}}
+            )
+        return stored or {}
+
     async def venue(self, location_id: str) -> dict[str, Any]:
         venue = await self._venue(location_id)
-        dataset = venue.get("dataset") or {}
+        dataset = await self._settings(venue)
         return {
             "agreement": bool(dataset.get("agreement")),
             "role": dataset.get("role", "train"),
@@ -142,24 +158,22 @@ class DatasetService:
 
     async def set_venue(self, location_id: str, data: VenueDataset) -> dict[str, Any]:
         venue = await self._venue(location_id)
-        await self.db["locations"].update_one(
-            {"_id": venue["_id"]},
-            {
-                "$set": {
-                    "dataset": {
-                        **data.model_dump(),
-                        "updated_at": datetime.now(UTC).isoformat(),
-                    }
-                }
-            },
-        )
+        current = await self._settings(venue)
+        values = {**data.model_dump(), "updated_at": datetime.now(UTC).isoformat()}
+        if current:
+            await self.settings.update_one(
+                {"location_id": location_id}, {"$set": values}
+            )
+        else:
+            await self.settings.insert_one({"location_id": location_id, **values})
         return await self.venue(location_id)
 
     async def start(
         self, location_id: str, data: ClipStart, storage: Storage
     ) -> dict[str, Any]:
         venue = await self._venue(location_id)
-        if not (venue.get("dataset") or {}).get("agreement"):
+        settings = await self._settings(venue)
+        if not settings.get("agreement"):
             raise ApplicationError(
                 "NO_DATA_AGREEMENT",
                 "Mark the venue's data agreement before filming.",
@@ -187,7 +201,7 @@ class DatasetService:
         record = {
             "clip_id": clip_id,
             "location_id": location_id,
-            "venue_role": (venue.get("dataset") or {}).get("role", "train"),
+            "venue_role": settings.get("role", "train"),
             **data.model_dump(mode="json"),
             "object_id": data.object_id if data.kind == "object" else None,
             "path": path,

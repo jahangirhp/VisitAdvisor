@@ -24,11 +24,21 @@ class LocationRepository:
         document = await self.collection.find_one({"_id": ObjectId(record_id)})
         if document is None:
             return None
-        return Location.model_validate({"id": str(document.pop("_id")), **document})
+        return Location.model_validate(venue_record(document))
 
     async def list(self, limit: int, offset: int) -> list[Location]:
         cursor = self.collection.find({}).sort("_id", 1).skip(offset).limit(limit)
         return [
-            Location.model_validate({"id": str(document.pop("_id")), **document})
-            async for document in cursor
+            Location.model_validate(venue_record(document)) async for document in cursor
         ]
+
+
+def venue_record(document: dict) -> dict:
+    """A stored venue as the strict Location model expects it.
+
+    "dataset" was briefly stored on venues by VA Capture (now in
+    venue_datasets); ignoring it keeps those venues readable until their
+    settings are moved on first use.
+    """
+    fields = {k: v for k, v in document.items() if k not in ("_id", "dataset")}
+    return {"id": str(document["_id"]), **fields}

@@ -46,5 +46,5 @@ def register_exception_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(Exception)
     async def unexpected_error(request: Request, exc: Exception) -> JSONResponse:
-        logger.error("Unexpected application error")
+        logger.exception("Unexpected application error", exc_info=exc)
         return error_response(500, "INTERNAL_ERROR", "An unexpected error occurred.")

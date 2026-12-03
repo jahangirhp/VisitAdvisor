@@ -690,6 +690,7 @@ def test_training_clips_need_agreement_and_record_labels(content):
 
     client, db, _ = content
     db["dataset_clips"] = type(db["objects"])([])
+    db["venue_datasets"] = type(db["objects"])([])
     storage = FakeStorage()
     client.app.state.dataset_storage = storage
     venue = f"/api/v1/admin/venues/{LOCATION}"
@@ -754,3 +755,36 @@ def test_training_clips_need_a_bucket(setup):  # noqa: F811 - fixture
         },
     )
     assert response.json()["error"]["code"] == "DATASET_BUCKET_REQUIRED"
+
+
+def test_venue_with_old_dataset_field_still_works(content):
+    """The first VA Capture version stored the agreement on the venue record,
+    which the strict venue model refused: creating objects returned 500."""
+    from tests.test_admin_photos import LOCATION
+
+    client, db, _ = content
+    db["venue_datasets"] = type(db["objects"])([])
+    db["dataset_clips"] = type(db["objects"])([])
+    from datetime import UTC, datetime
+
+    db["locations"].rows[0].update(
+        slug="museum",
+        type="museum",
+        created_at=datetime.now(UTC),
+        updated_at=datetime.now(UTC),
+        dataset={"agreement": True, "role": "test"},  # as the first version stored it
+    )
+    venue = f"/api/v1/admin/venues/{LOCATION}"
+    created = client.post(
+        venue + "/objects",
+        headers=HEADERS,
+        json={"name": "Ultimaker S5", "type": "artifact", "creator": "Ultimaker"},
+    )
+    assert created.status_code == 201, created.text
+    state = client.get(venue + "/dataset", headers=HEADERS).json()
+    assert state.get("agreement") is True and state["role"] == "test", state
+    assert db["venue_datasets"].rows[0]["location_id"] == LOCATION
+    changed = client.put(
+        venue + "/dataset", headers=HEADERS, json={"agreement": True, "role": "train"}
+    ).json()
+    assert changed["role"] == "train" and len(db["venue_datasets"].rows) == 1
