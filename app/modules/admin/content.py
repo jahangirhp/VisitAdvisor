@@ -442,6 +442,50 @@ class ContentService:
         )
         return await self.state(location_id, object_id)
 
+    async def add_source(
+        self,
+        location_id: str,
+        object_id: str,
+        url: str,
+        researcher: WebResearcher,
+    ) -> dict[str, Any]:
+        """A web page staff found themselves: downloaded by the server like a
+        search result and accepted, so the next write uses it."""
+        obj = await self._object(location_id, object_id)
+        research = obj.get("content_research") or {}
+        candidates = list(research.get("candidates", []))
+        known = next((c for c in candidates if c.get("url") == url), None)
+        if known is None:
+            found = await researcher.fetch(url, obj, "Added by staff", any_text=True)
+            if found is None:
+                raise ApplicationError(
+                    "SOURCE_UNREADABLE",
+                    "That page could not be used: check the address, and that it "
+                    "is a public web page (not a PDF or a page behind a login).",
+                    422,
+                )
+            known = next((c for c in candidates if c.get("url") == found.url), None)
+            if known is None:
+                known = {
+                    **found.as_record(),
+                    "id": uuid4().hex[:12],
+                    "decision": "pending",
+                }
+                candidates.append(known)
+                await self.objects.update_one(
+                    {"_id": obj["_id"]},
+                    {
+                        "$set": {
+                            "content_research": {
+                                "status": "done",
+                                **{k: v for k, v in research.items() if k != "status"},
+                                "candidates": candidates,
+                            }
+                        }
+                    },
+                )
+        return await self.decide(location_id, object_id, known["id"], "accepted")
+
     async def decide(
         self,
         location_id: str,

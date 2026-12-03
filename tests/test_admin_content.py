@@ -811,3 +811,32 @@ def test_venue_with_old_dataset_field_still_works(content):
         venue + "/dataset", headers=HEADERS, json={"agreement": True, "role": "train"}
     ).json()
     assert changed["role"] == "train" and len(db["venue_datasets"].rows) == 1
+
+
+def test_staff_can_add_a_source_by_its_address(content):
+    client, db, _ = content
+    url = "https://museum.example/santa"
+    assert client.post(CONTENT + "/sources", json={"url": url}).status_code == 401
+    bad = client.post(CONTENT + "/sources", headers=HEADERS, json={"url": "museum"})
+    assert bad.status_code == 422
+    state = client.post(CONTENT + "/sources", headers=HEADERS, json={"url": url}).json()
+    [candidate] = state["research"]["candidates"]
+    assert candidate["url"] == url and candidate["decision"] == "accepted"
+    assert candidate["reason"] == "Added by staff"
+    assert state["accepted_source_ids"] == db["objects"].rows[0]["content_source_ids"]
+    # The same page again changes nothing.
+    again = client.post(CONTENT + "/sources", headers=HEADERS, json={"url": url}).json()
+    assert len(again["research"]["candidates"]) == 1
+    assert again["accepted_source_ids"] == state["accepted_source_ids"]
+    # A page that cannot be downloaded is explained.
+    missing = client.post(
+        CONTENT + "/sources", headers=HEADERS, json={"url": "https://other.example/x"}
+    )
+    assert missing.status_code == 422
+    assert missing.json()["error"]["code"] == "SOURCE_UNREADABLE"
+
+
+def test_a_page_staff_chose_keeps_its_text_without_the_name():
+    blocks = ["A long paragraph about a clockwork toy made in Germany around 1925."]
+    assert research.relevant_passages(blocks, {"name": "Santa train"}) == []
+    assert research.relevant_passages(blocks, {"name": "Santa train"}, True) == blocks

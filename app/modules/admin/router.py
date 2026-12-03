@@ -806,6 +806,27 @@ async def find_content(
         )
 
 
+class SourceURL(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    url: NonBlank = Field(max_length=2000, pattern=r"^https?://")
+
+
+@router.post(ContentPath + "/sources")
+async def add_content_source(
+    location_id: str,
+    object_id: str,
+    body: SourceURL,
+    request: Request,
+    database: Database,
+) -> dict[str, Any]:
+    """Staff paste a web page's address; the server downloads it, keeps the
+    passages and accepts it as a source."""
+    async with content_ai(request) as ai:
+        return await ContentService(database).add_source(
+            validate_id(location_id), validate_id(object_id), body.url, ai.researcher
+        )
+
+
 @router.post(ContentPath + "/auto")
 async def write_content_with_ai(
     location_id: str, object_id: str, request: Request, database: Database
