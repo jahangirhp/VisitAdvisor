@@ -17,6 +17,7 @@ build. Python parts are tested (`tests/test_venue_package.py`).
 | `VisitAdvisorApp/OpenCV/` | Objective-C++ bridge: region proposals, SIFT, RANSAC homography evidence (ports of `regions.py` and `features.py`). |
 | `project.yml` | XcodeGen spec for the app target. |
 | `scripts/build_opencv.sh` | Builds `Vendor/opencv2.xcframework` from OpenCV 4.14.0 (the server's version). |
+| `scripts/fetch_phonon_models.sh` | Downloads the Phonon 31m voice model into `Vendor/PhononModels` (optional; without it the AI voice is Kokoro only). |
 
 ## Pipeline on the phone
 
@@ -60,7 +61,10 @@ python -m scripts.convert_dinov2_coreml --download --output ios/VisitAdvisorApp/
 # 3. OpenCV (20-40 min; needs: brew install cmake)
 ios/scripts/build_opencv.sh
 
-# 4. Xcode project
+# 4. Phonon narrator voice model (~95 MB download, built into both apps)
+ios/scripts/fetch_phonon_models.sh
+
+# 5. Xcode project
 brew install xcodegen && cd ios && xcodegen && open VisitAdvisor.xcodeproj
 ```
 

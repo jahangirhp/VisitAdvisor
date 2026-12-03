@@ -12,6 +12,11 @@ packages:
   SpeechSwift:
     url: https://github.com/soniqo/speech-swift
     exactVersion: 0.0.30
+  # Phonon 31m on-device narrator voice (Gradium): runtime MIT/Apache-2.0,
+  # weights Apache-2.0 (fetched by scripts/fetch_phonon_models.sh).
+  Phonon:
+    url: https://github.com/gradium-ai/xn-ptts
+    exactVersion: 0.8.0
   MWDAT:
     url: https://github.com/meta/meta-wearables-dat-ios
     exactVersion: 1.1.0
@@ -20,6 +25,8 @@ settings:
     SWIFT_VERSION: "5.10"
     # Apple Developer Team used for signing both apps (not a secret).
     DEVELOPMENT_TEAM: M26HN2299M
+    # Phonon's compiled core is arm64 only.
+    "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
     CODE_SIGN_STYLE: Automatic
     VISITADVISOR_API_BASE_URL: https://visitadvisor-api-t4ckjib5aq-ez.a.run.app
 targets:
@@ -37,8 +44,14 @@ targets:
       # Produced by scripts/convert_dinov2_coreml.py; Xcode compiles it to .mlmodelc.
       - path: VisitAdvisorApp/Models
         optional: true
+      # Phonon voice model, copied into the app as a folder.
+      - path: Vendor/PhononModels
+        type: folder
+        optional: true
     dependencies:
       - package: VisitAdvisorKit
+      - package: Phonon
+        product: ptts
       - package: SpeechSwift
         product: KokoroTTS
       - package: SpeechSwift
@@ -84,11 +97,17 @@ targets:
       - path: VisitAdvisorApp/Sources/Narrator.swift
       - path: VisitAdvisorApp/Sources/VoiceCommands.swift
       - path: VisitAdvisorApp/Sources/CatalogContent.swift
+      - path: VisitAdvisorApp/Sources/PhononVoice.swift
+      - path: Vendor/PhononModels
+        type: folder
+        optional: true
       - path: VisitAdvisorAdmin/Resources/Assets.xcassets
       - path: VisitAdvisorAdmin/Resources/Info.plist
         buildPhase: none
     dependencies:
       - package: VisitAdvisorKit
+      - package: Phonon
+        product: ptts
       - package: SpeechSwift
         product: KokoroTTS
       - package: SpeechSwift

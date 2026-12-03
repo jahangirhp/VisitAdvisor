@@ -30,12 +30,15 @@ enum NarratorSettings {
     static let naturalVoiceKey = "narrator.naturalVoice"
     static let interactiveKey = "narrator.interactive"
 
-    /// The on-device AI voice is used for English when chosen and downloaded.
+    /// The on-device AI voice is used for English when chosen and on the phone.
     static var useNaturalVoice: Bool {
-        // Opt-in while loading is being investigated (froze the app on some loads).
-        (UserDefaults.standard.string(forKey: engineKey) ?? "system") == "natural" && language.hasPrefix("en")
+        (UserDefaults.standard.string(forKey: engineKey) ?? defaultEngine) == "natural" && language.hasPrefix("en")
     }
-    static var naturalVoice: String { UserDefaults.standard.string(forKey: naturalVoiceKey) ?? NaturalVoices.defaultID }
+    /// The AI voice by default when Phonon is built in (no download needed);
+    /// Kokoro stays opt-in (its loading froze the app on some phones).
+    static var defaultEngine: String { PhononVoice.isAvailable ? "natural" : "system" }
+    static var defaultNaturalVoice: String { PhononVoice.isAvailable ? PhononVoices.defaultID : NaturalVoices.defaultID }
+    static var naturalVoice: String { UserDefaults.standard.string(forKey: naturalVoiceKey) ?? defaultNaturalVoice }
 
     static var mode: NarratorMode { NarratorMode(rawValue: UserDefaults.standard.string(forKey: modeKey) ?? "") ?? .ask }
     static var chime: Bool { UserDefaults.standard.object(forKey: chimeKey) as? Bool ?? true }
@@ -506,7 +509,7 @@ final class Narrator: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
         await prepareAudio()
         lastSpoken = text
         let code = language ?? NarratorSettings.languageCode
-        if code == "en", NarratorSettings.useNaturalVoice, NaturalVoice.shared.isReady {
+        if code == "en", NarratorSettings.useNaturalVoice, AIVoice.isReady(NarratorSettings.naturalVoice) {
             do {
                 try await naturalPlayer.speak(text, voice: NarratorSettings.naturalVoice, speed: Self.naturalSpeed)
                 return
@@ -560,8 +563,8 @@ struct NarratorSettingsView: View {
     @State private var tester: AVSpeechSynthesizer?  // created on "Test voice" only
 
     @State private var allVoices: [AVSpeechSynthesisVoice] = []
-    @AppStorage(NarratorSettings.engineKey) private var engine = "system"
-    @AppStorage(NarratorSettings.naturalVoiceKey) private var naturalVoiceID = NaturalVoices.defaultID
+    @AppStorage(NarratorSettings.engineKey) private var engine = NarratorSettings.defaultEngine
+    @AppStorage(NarratorSettings.naturalVoiceKey) private var naturalVoiceID = NarratorSettings.defaultNaturalVoice
     @ObservedObject private var natural = NaturalVoice.shared
     @State private var naturalTester: NaturalSpeechPlayer?
 
@@ -610,14 +613,23 @@ struct NarratorSettingsView: View {
                     .pickerStyle(.segmented)
                     if engine == "natural" {
                         Picker("AI voice", selection: $naturalVoiceID) {
-                            ForEach(NaturalVoices.all, id: \.id) { Text($0.label).tag($0.id) }
+                            if PhononVoice.isAvailable {
+                                Section("Phonon (smoothest)") {
+                                    ForEach(PhononVoices.all, id: \.id) { Text($0.label).tag($0.id) }
+                                }
+                            }
+                            Section("Kokoro") {
+                                ForEach(NaturalVoices.all, id: \.id) { Text($0.label).tag($0.id) }
+                            }
                         }
-                        NaturalVoiceStatusView()
+                        if PhononVoices.isPhonon(naturalVoiceID) { PhononVoiceStatusView() } else { NaturalVoiceStatusView() }
                     }
                 } header: {
                     Text("Natural AI voice (English)")
                 } footer: {
-                    Text("A more natural voice that works offline. One-time download on Wi-Fi.")
+                    Text(PhononVoices.isPhonon(naturalVoiceID)
+                         ? "Phonon is built into the app and works offline. Speed follows its own natural pace."
+                         : "A more natural voice that works offline. One-time download on Wi-Fi.")
                 }
             }
             Section {
@@ -640,12 +652,15 @@ struct NarratorSettingsView: View {
                     Slider(value: $rate, in: Double(AVSpeechUtteranceMinimumSpeechRate)...Double(AVSpeechUtteranceMaximumSpeechRate) * 0.75)
                 }
                 Button("Test voice") {
-                    if engine == "natural", language.hasPrefix("en"), natural.isReady {
+                    let voice = naturalVoiceID
+                    if engine == "natural", language.hasPrefix("en"), AIVoice.isReady(voice) || PhononVoices.isPhonon(voice) && PhononVoice.isAvailable {
                         let player = naturalTester ?? NaturalSpeechPlayer()
                         naturalTester = player
                         player.stop()
-                        let voice = naturalVoiceID
-                        Task { try? await player.speak("This is how your museum guide will sound.", voice: voice, speed: Narrator.naturalSpeed) }
+                        Task {
+                            await AIVoice.prepare(voice)
+                            try? await player.speak("This is how your museum guide will sound.", voice: voice, speed: Narrator.naturalSpeed)
+                        }
                         return
                     }
                     let synthesizer = tester ?? AVSpeechSynthesizer()

@@ -5,6 +5,7 @@ import SwiftUI
 import UIKit
 import AudioCommon
 import KokoroTTS
+import PhononTTS
 
 /// Text as it should be spoken. Stories can contain formatting from the
 /// content writer (Markdown `**bold**`, bullets, links, `[1]` citations,
@@ -223,14 +224,20 @@ final class NaturalSpeechPlayer: @unchecked Sendable {  // used from the narrato
     private let player = AVAudioPlayerNode()
     private let format = AVAudioFormat(standardFormatWithSampleRate: Double(KokoroTTSModel.outputSampleRate), channels: 1)!
     private var attached = false
+    /// Phonon streams 80 ms chunks at its own rate; it gets its own node.
+    private let phononPlayer = AVAudioPlayerNode()
+    private let phononFormat = AVAudioFormat(standardFormatWithSampleRate: Phonon.sampleRate, channels: 1)!
 
     func speak(_ text: String, voice: String, speed: Float) async throws {
         if !attached {
             engine.attach(player)
             engine.connect(player, to: engine.mainMixerNode, format: format)
+            engine.attach(phononPlayer)
+            engine.connect(phononPlayer, to: engine.mainMixerNode, format: phononFormat)
             attached = true
         }
         if !engine.isRunning { try engine.start() }
+        if PhononVoices.isPhonon(voice) { return try await speakPhonon(text, voice: voice) }
         player.play()
         let sentences = NaturalVoice.sentences(text)
         var pending: Task<[Float], Error>? = Task { try await NaturalVoice.shared.synthesize(sentences[0], voice: voice, speed: speed) }
@@ -249,14 +256,49 @@ final class NaturalSpeechPlayer: @unchecked Sendable {  // used from the narrato
         for finished in played { await finished.value }
     }
 
+    /// Phonon: audio is played as it is generated, sentence after sentence
+    /// with no gap (it has no speed setting).
+    private func speakPhonon(_ text: String, voice: String) async throws {
+        let tts = try await PhononVoice.shared.engine(voice: voice)
+        phononPlayer.play()
+        let node = phononPlayer
+        let format = phononFormat
+        try await tts.speak(text) { samples in
+            guard !samples.isEmpty, let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(samples.count)) else { return }
+            buffer.frameLength = AVAudioFrameCount(samples.count)
+            samples.withUnsafeBufferPointer { buffer.floatChannelData![0].update(from: $0.baseAddress!, count: samples.count) }
+            node.scheduleBuffer(buffer)
+        }
+        try Task.checkCancellation()
+        // Buffers play in order: a short silence queued last finishes when all have played.
+        let (finished, signal) = AsyncStream<Void>.makeStream()
+        if let marker = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 240) {
+            marker.frameLength = 240
+            memset(marker.floatChannelData![0], 0, 240 * MemoryLayout<Float>.size)
+            node.scheduleBuffer(marker, completionCallbackType: .dataPlayedBack) { _ in signal.finish() }
+        } else {
+            signal.finish()
+        }
+        for await _ in finished {}
+        try Task.checkCancellation()
+    }
+
     func stop() {
         player.stop()
+        phononPlayer.stop()
         if engine.isRunning { engine.stop() }
     }
 
-    func pause() { if player.isPlaying { player.pause() } }
+    func pause() {
+        if player.isPlaying { player.pause() }
+        if phononPlayer.isPlaying { phononPlayer.pause() }
+    }
 
-    func resume() { if engine.isRunning, !player.isPlaying { player.play() } }
+    func resume() {
+        guard engine.isRunning else { return }
+        if !player.isPlaying { player.play() }
+        if !phononPlayer.isPlaying { phononPlayer.play() }
+    }
 
     /// Queues the samples now (order preserved); the task ends when they have
     /// played (or the player was stopped).

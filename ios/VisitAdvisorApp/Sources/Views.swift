@@ -304,10 +304,10 @@ struct CameraScreen: View {
     private func startVisit() async {
         model.onNewExhibit = { [weak narrator] in narrator?.exhibitRecognised($0) }
         nowPlaying = NowPlaying(narrator: narrator, venueName: package.manifest.venueName)
-        if NarratorSettings.useNaturalVoice, NaturalVoice.shared.isDownloaded {
+        if NarratorSettings.useNaturalVoice {
             // Load the on-device AI voice in the background; the iPhone voice
             // covers anything said before it is ready.
-            Task { await NaturalVoice.shared.prepare() }
+            Task { await AIVoice.prepare(NarratorSettings.naturalVoice) }
         }
         if NarratorSettings.interactive {
             let package = package

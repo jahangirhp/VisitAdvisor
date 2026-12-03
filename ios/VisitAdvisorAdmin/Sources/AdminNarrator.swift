@@ -163,8 +163,9 @@ struct GuideTestView: View {
     private var voiceText: String {
         let english = content?.exhibit.textLanguage == "en"
         if NarratorSettings.useNaturalVoice, english {
-            let name = NaturalVoices.all.first { $0.id == NarratorSettings.naturalVoice }?.label ?? "AI voice"
-            return NaturalVoice.shared.isReady ? "AI: \(name)" : "AI: \(name) (not downloaded, using iPhone voice)"
+            let id = NarratorSettings.naturalVoice
+            let name = AIVoice.label(id)
+            return AIVoice.isReady(id) ? "AI: \(name)" : "AI: \(name) (not loaded, using iPhone voice)"
         }
         return "iPhone: " + (NarratorSettings.voice?.name ?? "default")
     }
@@ -173,9 +174,10 @@ struct GuideTestView: View {
     private func start() async {
         let made = GuideTestContent.make(detail: detail, state: state)
         content = made
-        if NarratorSettings.useNaturalVoice, NaturalVoice.shared.isDownloaded, !NaturalVoice.shared.isReady {
+        let aiVoice = NarratorSettings.naturalVoice
+        if NarratorSettings.useNaturalVoice, AIVoice.isAvailable(aiVoice), !AIVoice.isReady(aiVoice) {
             status = "Loading the AI voice…"
-            await NaturalVoice.shared.prepare()
+            await AIVoice.prepare(aiVoice)
             status = nil
         }
         if NarratorSettings.interactive {
