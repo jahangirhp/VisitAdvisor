@@ -94,8 +94,8 @@ enum NarratorSettings {
 /// Detection → short chime (on the glasses when they are the audio output) →
 /// "This is <name> by <creator>." and the ~5-second intro → a spoken menu of
 /// the topics this object has ("one, History; two, Fun facts; three, Story.
-/// Which one?"), answered by number or name → that topic → the remaining
-/// topics are offered again. "Tell automatically" mode tells everything
+/// Which one?"), answered by number or name (asked once more after 8 s of
+/// silence) → that topic → the remaining topics are offered again. "Tell automatically" mode tells everything
 /// without asking. "Repeat" replays the last part, as often as asked.
 /// `say(_:)` speaks short status messages (ready, problems, not sure).
 @MainActor
@@ -398,9 +398,32 @@ final class Narrator: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
         phase = .asking(exhibit.id)
         await speak(Self.menuText(options, again: again, language: exhibit.textLanguage),
                     language: exhibit.textLanguage)
-        // The answer arrives as a voice command; the menu stays open a while.
-        try? await Task.sleep(for: .seconds(12))
-        if !Task.isCancelled, phase == .asking(exhibit.id) { phase = .idle; menu = []; release() }
+        // The answer arrives as a voice command. No answer: the menu is asked
+        // once more, then it closes ("tell me more" opens it again).
+        guard await waitForAnswer(exhibit, seconds: Self.menuRepeatAfter) else { return }
+        await speak(Self.menuText(options, again: again, language: exhibit.textLanguage),
+                    language: exhibit.textLanguage)
+        guard await waitForAnswer(exhibit, seconds: Self.menuOpenFor) else { return }
+        phase = .idle
+        menu = []
+        release()
+    }
+
+    /// Seconds of silence before the menu is asked a second (last) time.
+    static let menuRepeatAfter = 8
+    /// How long the menu stays open after that.
+    static let menuOpenFor = 12
+
+    /// Waits for an answer to the menu; true when none came. Time on pause
+    /// (lock screen, glasses tap) does not count.
+    private func waitForAnswer(_ exhibit: ExhibitContent, seconds: Int) async -> Bool {
+        var waited = 0
+        while waited < seconds * 4 {
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled, phase == .asking(exhibit.id) else { return false }
+            if !isPaused { waited += 1 }
+        }
+        return true
     }
 
     static func menuText(_ options: [ExhibitContent.Topic], again: Bool, language: String = "en") -> String {
