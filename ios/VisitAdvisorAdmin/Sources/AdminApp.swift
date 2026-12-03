@@ -755,7 +755,7 @@ struct ObjectDetailView: View {
     @State private var working = false
     @State private var deletingPhoto: AdminPhoto?
     @State private var content: ContentState?
-    @State private var testingGuide = false
+    @StateObject private var guide = AdminGuidePlayer()
 
     var body: some View {
         List {
@@ -769,9 +769,16 @@ struct ObjectDetailView: View {
                 ObjectDetailsFields(api: api, venueID: venue.id, detail: detail) { Task { await load() } }
                     .id("\(detail.id)|\(detail.name)|\(detail.creator ?? "")|\(detail.year ?? "")")
                 Section {
-                    Button { testingGuide = true } label: {
-                        Label("Test the guide (as a visitor hears it)", systemImage: "speaker.wave.2")
+                    Button {
+                        guide.toggle(api: api, venueID: venue.id, venueName: venue.name, detail: detail)
+                    } label: {
+                        HStack {
+                            Label(guide.isActive ? "Stop" : "Listen as a visitor",
+                                  systemImage: guide.isActive ? "stop.fill" : "speaker.wave.2")
+                            if guide.isLoading { Spacer(); ProgressView() }
+                        }
                     }
+                    if let problem = guide.problem { Text(problem).font(.caption).foregroundStyle(.orange) }
                     LabeledContent("Photos", value: "\(detail.prepared) ready, \(detail.pending) waiting · target \(detail.target)")
                     if detail.pending > 0 {
                         Button("Prepare waiting photos for recognition") { Task { await prepare() } }.disabled(working)
@@ -817,9 +824,7 @@ struct ObjectDetailView: View {
                             isPresented: $confirmDelete, titleVisibility: .visible) {
             Button("Delete permanently", role: .destructive) { Task { await deleteObject() } }
         }
-        .sheet(isPresented: $testingGuide) {
-            if let detail { GuideTestView(api: api, venueID: venue.id, venueName: venue.name, detail: detail) }
-        }
+        .onDisappear { guide.stop() }
         .confirmationDialog("Delete this photo? It is also removed from recognition. This cannot be undone.",
                             isPresented: Binding(get: { deletingPhoto != nil }, set: { if !$0 { deletingPhoto = nil } }),
                             titleVisibility: .visible) {
