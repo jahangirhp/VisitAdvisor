@@ -8,6 +8,7 @@ Web sources are stored as *content sources* (`content_source_ids`), never in
 them would make the object's prepared photos outdated for the camera.
 """
 
+import logging
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import uuid4
@@ -293,6 +294,13 @@ class ContentService:
             record |= {"status": "failed", "error": str(failure), "result": None}
         except ApplicationError as error:  # unreadable image
             record |= {"status": "failed", "error": error.code, "result": None}
+        except Exception:  # optional step: never stop the web search
+            logging.getLogger("visitadvisor.ai").exception("photo reading failed")
+            record |= {
+                "status": "failed",
+                "error": "PHOTO_READING_FAILED",
+                "result": None,
+            }
         await self.objects.update_one(
             {"_id": obj["_id"]}, {"$set": {"content_identification": record}}
         )

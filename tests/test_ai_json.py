@@ -98,6 +98,14 @@ def test_empty_gemini_answer_falls_back_to_openai() -> None:
     assert ai.provider == "openai"
 
 
+def test_fallback_reports_the_model_that_answered() -> None:
+    # Photo reading and translations record ai.model with each result.
+    ai = FallbackJson(gemini(None), openai(LABEL))
+    assert ai.model == ai.primary.model
+    asyncio.run(read_label(ai, "x"))
+    assert ai.model == ai.secondary.model
+
+
 def test_gemini_request_error_falls_back_to_openai() -> None:
     ai = FallbackJson(gemini(None, status=400), openai(LABEL))
     assert asyncio.run(read_label(ai, "x"))["name"] == "Sunny day"

@@ -192,6 +192,8 @@ class FallbackJson:
     def __init__(self, primary: "JsonAI", secondary: "JsonAI") -> None:
         self.primary, self.secondary = primary, secondary
         self.provider = primary.provider
+        # Recorded with each result (photo reading, translations).
+        self.model = primary.model
 
     async def ask(
         self, instructions: str, text: str, schema: type[T], image: bytes | None
@@ -205,7 +207,7 @@ class FallbackJson:
                 failure,
                 self.secondary.provider,
             )
-            self.provider = self.secondary.provider
+            self.provider, self.model = self.secondary.provider, self.secondary.model
             return await self.secondary.ask(instructions, text, schema, image)
 
 
