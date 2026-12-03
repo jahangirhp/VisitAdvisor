@@ -45,6 +45,11 @@ AUTO_SOURCES = 4  # sources the one-tap AI button accepts at first
 AUTO_STALE_SECONDS = 600  # a "running" job older than this has died
 
 
+def is_staff(candidate: dict[str, Any]) -> bool:
+    """A page staff added by its address (not found by the web search)."""
+    return bool(candidate.get("staff")) or candidate.get("reason") == "Added by staff"
+
+
 class ContentService:
     def __init__(self, database: AsyncDatabase[dict[str, Any]]) -> None:
         self.db = database
@@ -412,8 +417,10 @@ class ContentService:
             {"_id": ObjectId(location_id)}, {"name": 1, "city": 1, "country": 1}
         )
         previous = (obj.get("content_research") or {}).get("candidates", [])
-        # Accepted sources survive a new search; pending/rejected are replaced.
-        kept = [c for c in previous if c.get("decision") == "accepted"]
+        # A new search replaces everything the previous one found (accepted
+        # or not); pages staff added themselves stay.
+        kept = [c for c in previous if is_staff(c)]
+        await self._drop_sources(obj, [c for c in previous if not is_staff(c)])
         known = {c["url"] for c in kept}
         try:
             found = await researcher.research(obj, venue)
@@ -442,6 +449,40 @@ class ContentService:
         )
         return await self.state(location_id, object_id)
 
+    async def _drop_sources(
+        self, obj: dict[str, Any], dropped: list[dict[str, Any]]
+    ) -> None:
+        """Stops using the sources of dropped search results for writing."""
+        gone = {c.get("source_id") for c in dropped if c.get("source_id")}
+        if not gone:
+            return
+        content_ids = [
+            sid for sid in obj.get("content_source_ids", []) if sid not in gone
+        ]
+        await self.objects.update_one(
+            {"_id": obj["_id"]}, {"$set": {"content_source_ids": content_ids}}
+        )
+        obj["content_source_ids"] = content_ids
+
+    async def _staff_only(self, location_id: str, object_id: str) -> bool:
+        """When staff added pages: drop the search results and use those pages
+        only (accepted). False when there are none."""
+        obj = await self._object(location_id, object_id)
+        research = obj.get("content_research") or {}
+        candidates = research.get("candidates", [])
+        staff = [c for c in candidates if is_staff(c)]
+        if not staff:
+            return False
+        await self._drop_sources(obj, [c for c in candidates if not is_staff(c)])
+        await self.objects.update_one(
+            {"_id": obj["_id"]},
+            {"$set": {"content_research": {**research, "candidates": staff}}},
+        )
+        for candidate in staff:
+            if candidate.get("decision") != "accepted":
+                await self.decide(location_id, object_id, candidate["id"], "accepted")
+        return True
+
     async def add_source(
         self,
         location_id: str,
@@ -450,7 +491,8 @@ class ContentService:
         researcher: WebResearcher,
     ) -> dict[str, Any]:
         """A web page staff found themselves: downloaded by the server like a
-        search result and accepted, so the next write uses it."""
+        search result and accepted. While staff pages exist, Write with AI
+        writes from them only (no web search)."""
         obj = await self._object(location_id, object_id)
         research = obj.get("content_research") or {}
         candidates = list(research.get("candidates", []))
@@ -470,6 +512,7 @@ class ContentService:
                     **found.as_record(),
                     "id": uuid4().hex[:12],
                     "decision": "pending",
+                    "staff": True,
                 }
                 candidates.append(known)
                 await self.objects.update_one(
@@ -658,6 +701,13 @@ class ContentService:
 
         await mark("running")
         try:
+            if await self._staff_only(location_id, object_id):
+                # Staff gave the pages to use: no web search.
+                if assist is not None:
+                    await self.suggest_topics(location_id, object_id, assist)
+                await self.generate(location_id, object_id, generator)
+                await mark("done")
+                return await self.state(location_id, object_id)
             state = await self.research(location_id, object_id, researcher, assist)
             if state["research"]["status"] == "failed":
                 raise ApplicationError(

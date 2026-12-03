@@ -840,3 +840,46 @@ def test_a_page_staff_chose_keeps_its_text_without_the_name():
     blocks = ["A long paragraph about a clockwork toy made in Germany around 1925."]
     assert research.relevant_passages(blocks, {"name": "Santa train"}) == []
     assert research.relevant_passages(blocks, {"name": "Santa train"}, True) == blocks
+
+
+def test_a_new_search_replaces_what_the_last_one_found(content):
+    client, db, _ = content
+    state = client.post(CONTENT + "/research", headers=HEADERS).json()
+    [found] = state["research"]["candidates"]
+    state = client.post(
+        CONTENT + f"/candidates/{found['id']}",
+        headers=HEADERS,
+        json={"decision": "accepted"},
+    ).json()
+    assert state["accepted_source_ids"]
+    staff = client.post(
+        CONTENT + "/sources",
+        headers=HEADERS,
+        json={"url": "https://museum.example/our-page"},
+    ).json()
+    staff_ids = set(staff["accepted_source_ids"]) - set(state["accepted_source_ids"])
+    # The new search drops the earlier result, even an accepted one; the page
+    # staff added stays.
+    state = client.post(CONTENT + "/research", headers=HEADERS).json()
+    candidates = state["research"]["candidates"]
+    staff_page = [c for c in candidates if c["url"].endswith("/our-page")]
+    assert len(staff_page) == 1 and staff_page[0]["decision"] == "accepted"
+    assert [c["decision"] for c in candidates if c is not staff_page[0]] == ["pending"]
+    assert set(state["accepted_source_ids"]) == staff_ids
+
+
+def test_write_with_ai_uses_only_the_pages_staff_added(content):
+    client, db, calls = content
+    client.post(CONTENT + "/research", headers=HEADERS)  # an earlier search
+    client.post(
+        CONTENT + "/sources",
+        headers=HEADERS,
+        json={"url": "https://museum.example/our-page"},
+    )
+    searches = sum(1 for c in calls if c.get("tools"))
+    state = client.post(CONTENT + "/auto", headers=HEADERS).json()
+    assert sum(1 for c in calls if c.get("tools")) == searches  # no web search
+    candidates = state["research"]["candidates"]
+    assert [c["url"] for c in candidates] == ["https://museum.example/our-page"]
+    assert len(state["accepted_source_ids"]) == 1
+    assert state["content"] is not None and state["auto"]["status"] == "done"
