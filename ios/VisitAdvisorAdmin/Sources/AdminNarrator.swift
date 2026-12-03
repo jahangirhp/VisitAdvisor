@@ -1,125 +1,231 @@
 import AVFoundation
 import SwiftUI
 
-/// Which voice the admin narrator uses: "system" (iPhone voice) or a
-/// natural AI voice id from `NaturalVoices`.
-enum AdminVoice {
-    static let key = "admin.voice"
-    static let system = "system"
-    static var current: String { UserDefaults.standard.string(forKey: key) ?? system }
-}
+// MARK: - Guide test (the visitor app's narrator, unchanged)
 
-/// Reads an object's details aloud, as a visitor would hear them, so staff
-/// can check names, pronunciation and text. Uses the natural AI voice when
-/// chosen (loading it first if needed), otherwise the most natural installed
-/// iPhone voice (Premium, then Enhanced).
-@MainActor
-final class AdminNarrator: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
-    @Published private(set) var speaking = false
-    @Published private(set) var preparing = false
-    private let synthesizer = AVSpeechSynthesizer()
-    private let naturalPlayer = NaturalSpeechPlayer()
-    private var naturalTask: Task<Void, Never>?
-
-    override init() {
-        super.init()
-        synthesizer.delegate = self
+/// What a visitor would get for this object: the same `ExhibitContent` the
+/// visitor app builds from the offline package, made here from the object's
+/// current texts (drafts included, so staff can listen before approving).
+enum GuideTestContent {
+    struct Result {
+        let exhibit: ExhibitContent
+        /// Where the test differs from what visitors hear today.
+        let notes: [String]
     }
 
-    func read(_ detail: AdminObjectDetail, story: () async -> String?) async {
-        stop()
-        preparing = true
-        var parts = [detail.name + "."]
-        if let creator = detail.creator, !creator.isEmpty { parts.append("By \(creator).") }
-        if let year = detail.year, !year.isEmpty { parts.append(year + ".") }
-        parts.append(detail.type.capitalized + ".")
-        if let text = await story() {
-            parts.append(text)
-        } else if let description = detail.description, !description.isEmpty {
-            parts.append(description)
-        } else {
-            parts.append("There is no description yet.")
-        }
-        let text = SpeechText.clean(parts.joined(separator: " "))
-        let voice = AdminVoice.current
-        let natural = NaturalVoice.shared
-        if voice != AdminVoice.system, natural.isDownloaded, !natural.isReady {
-            await natural.prepare()  // first use after launch: load the model
-        }
-        preparing = false
-        await Task.detached {
-            try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio)
-            try? AVAudioSession.sharedInstance().setActive(true)
-        }.value
-        if voice != AdminVoice.system, natural.isReady {
-            speaking = true
-            naturalTask = Task {
-                try? await naturalPlayer.speak(text, voice: voice, speed: 1.0)
-                if !Task.isCancelled { speaking = false }
-            }
-            return
-        }
-        let utterance = AVSpeechUtterance(string: text)
-        utterance.voice = Self.bestVoice
-        speaking = true
-        synthesizer.speak(utterance)
-    }
-
-    func stop() {
-        naturalTask?.cancel()
-        naturalTask = nil
-        naturalPlayer.stop()
-        if synthesizer.isSpeaking { synthesizer.stopSpeaking(at: .immediate) }
-        speaking = false
-    }
-
-    private static let bestVoice: AVSpeechSynthesisVoice? = {
-        let language = Locale.preferredLanguages.first ?? "en-US"
-        let voices = AVSpeechSynthesisVoice.speechVoices().filter { $0.language == language }
-        return voices.max { $0.quality.rawValue < $1.quality.rawValue } ?? AVSpeechSynthesisVoice(language: language)
-    }()
-
-    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
-        Task { @MainActor in self.speaking = false }
-    }
-
-    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
-        Task { @MainActor in self.speaking = false }
-    }
-}
-
-/// Narrator voice for the admin app: iPhone voice or a natural AI voice
-/// (the same on-device model visitors get; downloaded once, works offline).
-struct AdminVoiceSettingsView: View {
-    @AppStorage(AdminVoice.key) private var voice = AdminVoice.system
-    @ObservedObject private var natural = NaturalVoice.shared
-    @State private var tester = NaturalSpeechPlayer()
-
-    var body: some View {
-        Form {
-            Section {
-                Picker("Voice", selection: $voice) {
-                    Text("iPhone voice").tag(AdminVoice.system)
-                    ForEach(NaturalVoices.all, id: \.id) { Text("AI: \($0.label)").tag($0.id) }
+    static func make(detail: AdminObjectDetail, state: ContentState?) -> Result {
+        var notes: [String] = []
+        let sections = state?.content?.sections
+        var intro = (sections?.summary ?? sections?.introduction)?.text
+        var topics: [ExhibitContent.Topic] = []
+        if let sections {
+            if sections.topics.isEmpty {
+                // Content written before topics existed (as the server packages it).
+                let fun = (sections.facts.map(\.text) + [sections.interestingFact?.text].compactMap { $0 }).joined(separator: " ")
+                for (key, label, text) in [("history", "History", sections.history?.text),
+                                           ("story", "Story", sections.story?.text),
+                                           ("fun_facts", "Fun facts", fun.isEmpty ? nil : fun)] {
+                    if let text { topics.append(.init(key: key, label: label, text: text)) }
                 }
-            } footer: {
-                Text("AI voices are English only and sound like the visitor app's natural voice.")
-            }
-            if voice != AdminVoice.system {
-                Section("Natural AI voice") {
-                    NaturalVoiceStatusView()
-                    if natural.isReady {
-                        Button("Test voice") {
-                            tester.stop()
-                            let id = voice
-                            Task { try? await tester.speak("This is how your museum guide will sound.", voice: id, speed: 1.0) }
-                        }
+            } else {
+                for topic in state?.topics ?? [] {
+                    let key = topic.key ?? topic.label
+                    if let text = sections.topics.first(where: { $0.key == key })?.text, !text.isEmpty {
+                        topics.append(.init(key: key, label: topic.label, text: text))
                     }
                 }
             }
         }
-        .navigationTitle("Narrator voice")
-        .onDisappear { tester.stop() }
+        if state?.content == nil {
+            notes.append("No guide text yet: the guide reads the short description instead.")
+        } else if state?.content?.approved != true {
+            notes.append("Draft: visitors hear this text only after you approve it.")
+        }
+        var language = "en"
+        let wanted = NarratorSettings.languageCode
+        if wanted != "en" {
+            let name = GuidePhrases.languages.first { $0.id.hasPrefix(wanted) }?.name ?? wanted
+            if let translation = state?.translations[wanted], let texts = translation.content,
+               (texts.summary ?? texts.introduction) != nil || !texts.topics.isEmpty {
+                intro = texts.summary ?? texts.introduction
+                topics = texts.topics.filter { !$0.text.isEmpty }.map { .init(key: $0.key, label: $0.label, text: $0.text) }
+                language = wanted
+                if translation.status != "approved" {
+                    notes.append("The \(name) text is \(translation.status): visitors hear English until it is approved.")
+                }
+            } else {
+                notes.append("No \(name) text yet: visitors hear this object in English.")
+            }
+        }
+        let creator = detail.creator.flatMap { $0.isEmpty ? nil : $0 }
+        let year = detail.year.flatMap { $0.isEmpty ? nil : $0 }
+        let exhibit = ExhibitContent(
+            id: detail.id, name: detail.name, type: detail.type, creator: creator, year: year,
+            description: detail.description, sources: [], intro: intro, topics: topics, textLanguage: language)
+        return Result(exhibit: exhibit, notes: notes)
+    }
+}
+
+/// Plays an object exactly as the visitor app does when it is recognised:
+/// chime, "This is … by …", the intro, then the spoken topic menu, answered
+/// by voice (numbers, topic names, repeat, stop, …) or on screen. Uses the
+/// same Narrator settings screen, including Apple voice vs the AI voice.
+struct GuideTestView: View {
+    let venueName: String
+    let detail: AdminObjectDetail
+    let state: ContentState?
+
+    @Environment(\.dismiss) private var dismiss
+    @StateObject private var narrator = Narrator()
+    @StateObject private var voice = VoiceCommandListener()
+    @State private var content: GuideTestContent.Result?
+    @State private var status: String?
+    @State private var showSettings = false
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    LabeledContent("Guide", value: phaseText)
+                    if narrator.thinking { ProgressView("Thinking about your question…") }
+                    if let status { Text(status).font(.callout).foregroundStyle(.secondary) }
+                    if let question = narrator.lastQuestion {
+                        LabeledContent("Last question", value: question)
+                    }
+                }
+                if !narrator.menu.isEmpty {
+                    Section("Menu (say the number or the name)") {
+                        ForEach(Array(narrator.menu.enumerated()), id: \.element.key) { index, topic in
+                            Button("\(index + 1). \(topic.label)") { narrator.select(topic) }
+                        }
+                    }
+                }
+                Section {
+                    Button { replay() } label: { Label("Start again", systemImage: "arrow.counterclockwise") }
+                    Button { narrator.handle(.repeatLast, alsoInView: []) } label: { Label("Repeat", systemImage: "repeat") }
+                    Button { narrator.togglePlayPause() } label: {
+                        Label(narrator.isPaused ? "Resume" : "Pause", systemImage: narrator.isPaused ? "play.fill" : "pause.fill")
+                    }
+                    .disabled(!narrator.isBusy && !narrator.isPaused)
+                    Button(role: .destructive) { narrator.stop() } label: { Label("Stop", systemImage: "stop.fill") }
+                }
+                Section {
+                    if voice.isListening {
+                        Label("Listening", systemImage: "mic.fill").foregroundStyle(.green)
+                        if !voice.lastHeard.isEmpty { LabeledContent("Heard", value: voice.lastHeard) }
+                    } else {
+                        Label("Voice commands off", systemImage: "mic.slash").foregroundStyle(.secondary)
+                    }
+                } header: {
+                    Text("Voice")
+                } footer: {
+                    Text(VoiceCommand.helpText)
+                }
+                Section {
+                    LabeledContent("When recognised", value: NarratorSettings.mode.title)
+                    LabeledContent("Language", value: GuidePhrases.languages.first { $0.id == NarratorSettings.language }?.name ?? NarratorSettings.language)
+                    LabeledContent("Voice", value: voiceText)
+                    Button("Narrator settings…") { showSettings = true }
+                } header: {
+                    Text("Settings used")
+                } footer: {
+                    Text("The same settings visitors have. After changing them, tap Start again.")
+                }
+                if let notes = content?.notes, !notes.isEmpty {
+                    Section("Note") { ForEach(notes, id: \.self) { Text($0).font(.callout) } }
+                }
+            }
+            .navigationTitle(detail.name)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .sheet(isPresented: $showSettings, onDismiss: { Task { await restart() } }) {
+                NavigationStack {
+                    NarratorSettingsView()
+                        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showSettings = false } } }
+                }
+            }
+            .task { await start() }
+            .onDisappear { finish() }
+        }
+    }
+
+    private var phaseText: String {
+        if narrator.guidePaused { return "Paused (say “resume guide”)" }
+        if narrator.isPaused { return "Paused" }
+        switch narrator.phase {
+        case .idle: return "Quiet"
+        case .telling: return "Telling"
+        case .asking: return "Waiting for your choice"
+        case .speaking: return "Speaking"
+        }
+    }
+
+    private var voiceText: String {
+        let english = content?.exhibit.textLanguage == "en"
+        if NarratorSettings.useNaturalVoice, english {
+            let name = NaturalVoices.all.first { $0.id == NarratorSettings.naturalVoice }?.label ?? "AI voice"
+            return NaturalVoice.shared.isReady ? "AI: \(name)" : "AI: \(name) (not downloaded, using iPhone voice)"
+        }
+        return "iPhone: " + (NarratorSettings.voice?.name ?? "default")
+    }
+
+    /// Same set-up as a visit in the visitor app, then "the object was recognised".
+    private func start() async {
+        let made = GuideTestContent.make(detail: detail, state: state)
+        content = made
+        if NarratorSettings.useNaturalVoice, NaturalVoice.shared.isDownloaded, !NaturalVoice.shared.isReady {
+            status = "Loading the AI voice…"
+            await NaturalVoice.shared.prepare()
+            status = nil
+        }
+        if NarratorSettings.interactive {
+            narrator.knowledge = VenueKnowledge(venueName: venueName, exhibits: [made.exhibit])
+            voice.acceptsQuestions = { [weak narrator] in narrator?.acceptsQuestions ?? false }
+            voice.onQuestion = { [weak narrator] question in narrator?.answer(question) }
+        } else {
+            narrator.knowledge = nil
+            voice.onQuestion = nil
+        }
+        voice.onCommand = { [weak narrator] command in narrator?.handle(command, alsoInView: []) }
+        if NarratorSettings.voiceAnswer {
+            do {
+                try await voice.start(language: NarratorSettings.language)
+                narrator.voiceSessionActive = true
+            } catch {
+                status = error.localizedDescription
+            }
+        }
+        if !narrator.voiceSessionActive {
+            if (try? await Task.detached(priority: .userInitiated) { try VisitAudio.activateForPlayback() }.value) != nil {
+                narrator.voiceSessionActive = true
+            }
+        }
+        guard !Task.isCancelled else { return }
+        if NarratorSettings.mode == .off {
+            status = "The narrator is Off in settings: visitors hear nothing when this object is recognised. Tap Start again to hear it anyway."
+        } else {
+            narrator.present(made.exhibit)
+        }
+    }
+
+    /// As if the object was recognised again (no 5-minute wait).
+    private func replay() {
+        guard let exhibit = content?.exhibit else { return }
+        narrator.guidePaused = false
+        narrator.present(exhibit)
+    }
+
+    /// Settings changed: rebuild the texts (language) and listen again.
+    private func restart() async {
+        finish()
+        await start()
+    }
+
+    private func finish() {
+        voice.stop()
+        narrator.stop()
+        narrator.voiceSessionActive = false
+        VisitAudio.deactivate()
     }
 }
 

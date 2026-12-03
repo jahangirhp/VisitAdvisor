@@ -123,6 +123,15 @@ final class VenueKnowledge: @unchecked Sendable {  // immutable after init
         }
     }
 
+    /// Knowledge from exhibits already in hand (the admin app's guide test).
+    init(venueName: String, exhibits: [ExhibitContent]) {
+        self.venueName = venueName
+        entries = exhibits.map { exhibit in
+            let text = Self.fullText(exhibit)
+            return Entry(exhibit: exhibit, text: text, words: Self.keywords(text))
+        }
+    }
+
     static func fullText(_ exhibit: ExhibitContent) -> String {
         var parts = ["Name: \(exhibit.name)."]
         if let creator = exhibit.creator { parts.append("Made by: \(creator).") }

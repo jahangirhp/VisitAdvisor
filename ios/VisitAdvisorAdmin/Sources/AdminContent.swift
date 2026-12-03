@@ -155,15 +155,6 @@ struct ContentState: Decodable {
         content = try container.decodeIfPresent(Content.self, forKey: .content)
         topics = try container.decodeIfPresent([VenueTopic].self, forKey: .topics) ?? []
     }
-
-    /// What a visitor hears: the intro, then every topic in menu order.
-    var narration: String? {
-        guard let sections = content?.sections else { return nil }
-        let texts = topics.compactMap { topic in sections.topics.first { $0.key == topic.key }?.text }
-        let legacy = sections.topics.isEmpty ? [(sections.story ?? sections.history)?.text].compactMap { $0 } : []
-        let parts = [(sections.summary ?? sections.introduction)?.text].compactMap { $0 } + texts + legacy
-        return parts.isEmpty ? nil : parts.joined(separator: " ")
-    }
 }
 
 // MARK: - Content sections on the object page

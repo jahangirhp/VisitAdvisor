@@ -384,22 +384,6 @@ struct AdminAPI: Sendable {
         }
     }
 
-    /// The prepared visitor story (introduction + story), when the object has one.
-    func story(venue: String, object: String) async -> String? {
-        struct Text: Decodable { let text: String }
-        struct Content: Decodable { let introduction: Text?; let story: Text?; let history: Text? }
-        struct Experience: Decodable { let content: Content }
-        guard let catalog = try? await liveCatalog(venue: venue) else { return nil }
-        var components = URLComponents(url: baseURL.appending(path: "live/objects/\(object)/experience"), resolvingAgainstBaseURL: false)!
-        components.queryItems = [URLQueryItem(name: "location_id", value: venue),
-                                 URLQueryItem(name: "reference_version", value: catalog.referenceVersion)]
-        guard let (data, response) = try? await URLSession.shared.data(from: components.url!),
-              (response as? HTTPURLResponse)?.statusCode == 200,
-              let experience = try? JSONDecoder().decode(Experience.self, from: data) else { return nil }
-        let parts = [experience.content.introduction, experience.content.story ?? experience.content.history].compactMap { $0?.text }
-        return parts.isEmpty ? nil : parts.joined(separator: " ")
-    }
-
     // MARK: Content (find sources → accept → write → edit → approve)
 
     private func contentURL(_ venue: String, _ object: String, _ tail: String = "") -> URL {

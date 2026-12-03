@@ -20,6 +20,10 @@
 	<string>0.1.0</string>
 	<key>CFBundleVersion</key>
 	<string>1</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>VA Admin listens for your answers while you test the guide, like a visitor would. Audio is not stored.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Your answers to the guide's menu are recognised on this iPhone.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>VA Admin takes reference photos of exhibits and tests how well they are recognised.</string>
 	<key>UILaunchScreen</key>

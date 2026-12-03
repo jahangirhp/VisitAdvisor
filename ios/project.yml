@@ -78,12 +78,17 @@ targets:
     platform: iOS
     sources:
       - path: VisitAdvisorAdmin/Sources
-      # Same on-device natural voice as the visitor app.
+      # The visitor app's guide (voice, intro, spoken menu, voice commands and
+      # settings), so the narrator test sounds exactly as visitors hear it.
       - path: VisitAdvisorApp/Sources/NaturalVoice.swift
+      - path: VisitAdvisorApp/Sources/Narrator.swift
+      - path: VisitAdvisorApp/Sources/VoiceCommands.swift
+      - path: VisitAdvisorApp/Sources/CatalogContent.swift
       - path: VisitAdvisorAdmin/Resources/Assets.xcassets
       - path: VisitAdvisorAdmin/Resources/Info.plist
         buildPhase: none
     dependencies:
+      - package: VisitAdvisorKit
       - package: SpeechSwift
         product: KokoroTTS
       - package: SpeechSwift

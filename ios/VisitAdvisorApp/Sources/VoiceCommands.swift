@@ -275,7 +275,7 @@ final class VoiceCommandListener: ObservableObject {
         case notPermitted, unavailable
         var errorDescription: String? {
             switch self {
-            case .notPermitted: "Voice commands need microphone and speech recognition access. Turn them on in Settings, VisitAdvisor."
+            case .notPermitted: "Voice commands need microphone and speech recognition access. Turn them on in Settings for this app."
             case .unavailable: "Voice commands are not available for this language on this iPhone."
             }
         }

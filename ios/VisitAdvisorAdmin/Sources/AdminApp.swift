@@ -285,7 +285,7 @@ struct VenuesView: View {
         .navigationDestination(for: AdminVenue.self) { ObjectsView(api: api, venue: $0) }
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
-                NavigationLink { AdminVoiceSettingsView() } label: { Label("Narrator voice", systemImage: "speaker.wave.2") }
+                NavigationLink { NarratorSettingsView() } label: { Label("Narrator", systemImage: "speaker.wave.2") }
             }
             ToolbarItem(placement: .topBarTrailing) { Button("Lock") { session.lock() } }
         }
@@ -755,7 +755,7 @@ struct ObjectDetailView: View {
     @State private var working = false
     @State private var deletingPhoto: AdminPhoto?
     @State private var content: ContentState?
-    @StateObject private var narrator = AdminNarrator()
+    @State private var testingGuide = false
 
     var body: some View {
         List {
@@ -769,26 +769,9 @@ struct ObjectDetailView: View {
                 ObjectDetailsFields(api: api, venueID: venue.id, detail: detail) { Task { await load() } }
                     .id("\(detail.id)|\(detail.name)|\(detail.creator ?? "")|\(detail.year ?? "")")
                 Section {
-                    HStack {
-                        Spacer()
-                        Button {
-                            if narrator.speaking { narrator.stop() } else {
-                                let draft = content?.narration
-                                Task {
-                                    await narrator.read(detail) {
-                                        if let draft { return draft }
-                                        return await api.story(venue: venue.id, object: objectID)
-                                    }
-                                }
-                            }
-                        } label: {
-                            if narrator.preparing { ProgressView() } else {
-                                Label(narrator.speaking ? "Stop" : "Listen",
-                                      systemImage: narrator.speaking ? "stop.fill" : "speaker.wave.2")
-                            }
-                        }
+                    Button { testingGuide = true } label: {
+                        Label("Test the guide (as a visitor hears it)", systemImage: "speaker.wave.2")
                     }
-                    .buttonStyle(.bordered)
                     LabeledContent("Photos", value: "\(detail.prepared) ready, \(detail.pending) waiting · target \(detail.target)")
                     if detail.pending > 0 {
                         Button("Prepare waiting photos for recognition") { Task { await prepare() } }.disabled(working)
@@ -834,7 +817,9 @@ struct ObjectDetailView: View {
                             isPresented: $confirmDelete, titleVisibility: .visible) {
             Button("Delete permanently", role: .destructive) { Task { await deleteObject() } }
         }
-        .onDisappear { narrator.stop() }
+        .sheet(isPresented: $testingGuide) {
+            if let detail { GuideTestView(venueName: venue.name, detail: detail, state: content) }
+        }
         .confirmationDialog("Delete this photo? It is also removed from recognition. This cannot be undone.",
                             isPresented: Binding(get: { deletingPhoto != nil }, set: { if !$0 { deletingPhoto = nil } }),
                             titleVisibility: .visible) {

@@ -152,6 +152,18 @@ final class Narrator: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
         }
     }
 
+    /// The recognised-exhibit flow (chime, intro, menu or everything) without
+    /// the "already announced" wait; the admin app's guide test uses it.
+    func present(_ exhibit: ExhibitContent) {
+        current = exhibit
+        stop()
+        let tellAll = NarratorSettings.mode == .automatic
+        run { narrator in
+            await narrator.chime()
+            await narrator.introduce(exhibit, tellAll: tellAll)
+        }
+    }
+
     /// Short status message; never interrupts a story or a question.
     func say(_ text: String, chime: Bool = false) {
         guard !isBusy else { return }
