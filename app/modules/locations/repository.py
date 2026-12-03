@@ -36,9 +36,11 @@ class LocationRepository:
 def venue_record(document: dict) -> dict:
     """A stored venue as the strict Location model expects it.
 
-    "dataset" was briefly stored on venues by VA Capture (now in
-    venue_datasets); ignoring it keeps those venues readable until their
-    settings are moved on first use.
+    Venue records also carry settings owned by other modules (content topics,
+    and briefly VA Capture's dataset settings). Only the venue's own fields are
+    passed on, so such extra fields can never make a venue unreadable.
     """
-    fields = {k: v for k, v in document.items() if k not in ("_id", "dataset")}
+    fields = {
+        k: v for k, v in document.items() if k in Location.model_fields and k != "id"
+    }
     return {"id": str(document["_id"]), **fields}

@@ -773,6 +773,7 @@ def test_venue_with_old_dataset_field_still_works(content):
         created_at=datetime.now(UTC),
         updated_at=datetime.now(UTC),
         dataset={"agreement": True, "role": "test"},  # as the first version stored it
+        content_topics=[{"key": "how", "label": "How it works", "guidance": ""}],
     )
     venue = f"/api/v1/admin/venues/{LOCATION}"
     created = client.post(
