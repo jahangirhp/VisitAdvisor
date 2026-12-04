@@ -240,7 +240,7 @@ struct ObjectContentSections: View {
         } header: {
             Text("Content")
         } footer: {
-            Text("AI finds web pages about this object by its name and writes the visitor text from them. Know a good page? Paste its address: Write with AI then uses only the pages you add (no web search). Check the text, then tap Approve.")
+            Text("Pasted pages are used instead of a web search.")
         }
 
         if let candidates = state?.research.candidates, !candidates.isEmpty {
@@ -307,7 +307,7 @@ struct ObjectContentSections: View {
             } header: {
                 Text("Topics to write")
             } footer: {
-                Text("Tap Write with AI above: it writes a short intro and one text per topic. You then check them and tap Approve. Tap this object's own topics to rename them; the venue's topics are renamed under ⋯ → Content topics in the venue.")
+                Text("Write with AI fills these in.")
             }
         }
 
@@ -344,11 +344,11 @@ struct ObjectContentSections: View {
             } header: {
                 Text("Visitor text")
             } footer: {
-                Text("Every part cites the accepted sources. Tap a part to edit its wording. Edited or new text needs approval again.")
+                Text("Tap a part to edit it.")
             }
             Section {
                 section("Intro", key: "summary", content.sections.summary,
-                        missing: "Not written yet. Tap Rewrite from accepted sources (needs the latest server). Until then the guide reads the introduction.")
+                        missing: "Not written yet.")
             } header: {
                 Text("1 · Intro (about 5 seconds)")
             } footer: {
@@ -390,7 +390,7 @@ struct ObjectContentSections: View {
             } header: {
                 Text("2 · Topics (spoken menu)")
             } footer: {
-                Text("After the intro the guide offers the topics this object has: “One, History. Two, Fun facts… Which one?” Venue topics are set in the venue's ⋯ menu; the AI may add up to two for this object only.")
+                Text("Spoken as a menu after the intro.")
             }
             Section {
                 section("Introduction", key: "introduction", content.sections.introduction)
@@ -400,7 +400,7 @@ struct ObjectContentSections: View {
             } header: {
                 Text("3 · Shown in the app, not spoken")
             } footer: {
-                Text("Visitors read these on the object's page in the app: a longer introduction and a few quick facts. The audio guide doesn't read them.")
+                Text("Shown on screen only, not spoken.")
             }
             if let languages = state?.languages, !languages.isEmpty {
                 Section {
@@ -429,7 +429,7 @@ struct ObjectContentSections: View {
                 } header: {
                     Text("4 · Other languages")
                 } footer: {
-                    Text("English is the default. With the switch on, approving the English also translates it with AI and approves Dutch, German and French in one go; you can still open a language to correct it. Visitors who choose a language without an approved translation hear English.")
+                    Text("Without an approved translation, visitors hear English.")
                 }
             }
         }
@@ -688,7 +688,7 @@ struct NewObjectTopicView: View {
                     .onSubmit(addAndClose)
             } footer: {
                 Text(initial == nil
-                     ? "It's added to this object's spoken menu. Then tap Rewrite with AI to write it, or open it and write it yourself."
+                     ? "Added to this object's menu."
                      : "Only the name in the spoken menu changes; the text written for this topic stays.")
             }
         }
@@ -874,7 +874,7 @@ struct TranslationView: View {
                         }
                     }
                     if translation.status == "outdated" {
-                        Text("The English text changed after this translation. Go back and tap Translate again.")
+                        Text("English changed since. Translate again.")
                             .font(.caption).foregroundStyle(.red)
                     }
                     if let working { HStack { ProgressView(); Text(working).font(.caption) } }

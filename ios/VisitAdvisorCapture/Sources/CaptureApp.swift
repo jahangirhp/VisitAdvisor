@@ -309,7 +309,7 @@ struct VenueScreen: View {
             } header: {
                 Text("Venue")
             } footer: {
-                Text("Filming is only possible after the venue agreed in writing that its collection may be filmed to train our recognition. The test venue is never used for training: one glasses clip per object is enough there.")
+                Text("Only venues that agreed in writing. Test venue: one glasses clip per object.")
             }
             Section {
                 recognitionRow
@@ -323,7 +323,7 @@ struct VenueScreen: View {
                 LabeledContent("Objects complete", value: "\(complete) of \(objects.count)")
                 LabeledContent("Background clips", value: "\(progress.background)")
             } footer: {
-                Text("Per object: clip A and B through the glasses on different visits or times of day, clip C with the phone. Also film a few background walks per room.")
+                Text("A and B: glasses, different times. C: phone.")
             }
             Section {
                 ForEach(objects) { object in
@@ -335,7 +335,7 @@ struct VenueScreen: View {
             } header: {
                 Text("Objects")
             } footer: {
-                Text("Tap an object to film its next clip, or tap A, B or C to film that clip. Check the photo before filming.")
+                Text("Tap A, B or C to film.")
             }
         }
         .navigationTitle(venue.name)
@@ -452,7 +452,7 @@ struct FilmScreen: View {
             Button("Upload now") { uploads.uploadNow(cellular: false) }
             Button("OK", role: .cancel) {}
         } message: {
-            Text("Less than \(PhoneStorage.text(PhoneStorage.minimumFree)) free. Upload the waiting clips first – each one is removed from the phone once it is stored online.")
+            Text("Less than \(PhoneStorage.text(PhoneStorage.minimumFree)) free. Upload waiting clips first.")
         }
         .sheet(isPresented: $choosing) {
             ObjectPicker(api: api, venueID: venue.id, objects: objects, progress: progress) { id in

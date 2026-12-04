@@ -79,7 +79,7 @@ struct CaptureView: View {
                 Text("Use “Test recognition score” to check how well it is recognised.").font(.caption)
             } else if free == 0 {
                 Text("This object already has \(maxPhotos) photos").font(.headline)
-                Text("That is the most the server keeps. Delete a weaker photo on the object page to replace it.").font(.caption)
+                Text("Maximum reached. Delete one to add another.").font(.caption)
             } else if extra, current != nil {
                 Text("Extra view").font(.headline)
                 Picker("Taken from", selection: $extraAngle) {
@@ -87,11 +87,11 @@ struct CaptureView: View {
                 }
                 .pickerStyle(.menu)
                 .tint(.white)
-                Text("Stand exactly where recognition was wrong or unsure, in the usual light, and take one photo.")
+                Text("Stand where recognition was unsure.")
                     .font(.caption).multilineTextAlignment(.center)
             } else if let current {
                 Text("Photo \(index + 1) of \(views.count): \(current.label)").font(.headline)
-                Text("Stand where visitors stand. Object fills about half to two-thirds of the screen, in its usual light.")
+                Text("Stand where visitors stand; fill half the screen.")
                     .font(.caption).multilineTextAlignment(.center)
             } else {
                 Text("All angles taken").font(.headline)
@@ -164,7 +164,7 @@ struct CaptureView: View {
                 continue
             } catch let failure as AdminError where failure.code == "PHOTO_LIMIT" {
                 busy = nil
-                self.error = "The server keeps at most \(maxPhotos) photos per object; \(photos.count - n) were not uploaded. Delete a weaker photo on the object page to replace it."
+                self.error = "Maximum \(maxPhotos) photos: \(photos.count - n) not uploaded."
                 photos.removeFirst(n)
                 return
             } catch {
@@ -180,7 +180,7 @@ struct CaptureView: View {
             uploaded = true
             photos = []
         } catch {
-            self.error = "Photos uploaded, but preparation failed: \(error.localizedDescription). Use “Prepare waiting photos” on the object page."
+            self.error = "Uploaded, not prepared: \(error.localizedDescription)"
             photos = []
         }
         busy = nil
@@ -201,7 +201,7 @@ struct ReviewSheet: View {
                     }
                     VStack(alignment: .leading, spacing: 4) {
                         Toggle("Taken from: \(photo.view.label)", isOn: $photo.angleConfirmed)
-                        Text("Turn off if this photo is not really from that side. 3D objects need two confirmed, different angles before the visitor app suggests them.")
+                        Text("Turn off if it's another side.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     if photo.hasMask {

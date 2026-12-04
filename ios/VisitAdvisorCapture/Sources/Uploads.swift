@@ -410,7 +410,7 @@ struct OnThisPhoneSection: View {
         } header: {
             Text("On this phone")
         } footer: {
-            Text("Each clip is deleted from this phone as soon as it is safely stored online. Uploads continue when the app is closed and start by themselves when Wi-Fi is back.")
+            Text("Clips leave the phone once stored online.")
         }
         .onReceive(uploads.$pending) { _ in free = PhoneStorage.free() }
         .confirmationDialog("Upload \(PhoneStorage.text(uploads.waitingBytes)) over mobile data?",
