@@ -603,8 +603,11 @@ struct GlassesPreview: View {
                 }
             }
             if source.streamState == .paused {
-                Text("Paused — tap the glasses to resume")
-                    .padding(8).background(.ultraThinMaterial, in: Capsule())
+                Button { source.resumeIfPaused() } label: {
+                    Label("Paused — tap here or the glasses to resume", systemImage: "play.fill")
+                        .padding(10).background(.ultraThinMaterial, in: Capsule())
+                }
+                .foregroundStyle(.white)
             }
         }
     }
