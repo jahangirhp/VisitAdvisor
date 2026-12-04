@@ -43,7 +43,7 @@ final class GlassesFrameSource: ObservableObject, FrameSource {
     @Published private(set) var sessionState: DeviceSessionState = .idle
 
     private let link: GlassesLink
-    private let configuration: StreamConfiguration
+    private var configuration: StreamConfiguration
     private let sampler = FrameSampler(samplesPerSecond: 5)
     private let previewGate = RateGate(perSecond: 12)
     /// Conversion runs here, never on the SDK's frame callback, so the video
@@ -130,6 +130,9 @@ final class GlassesFrameSource: ObservableObject, FrameSource {
     /// Stops the stream and ends the device session so the glasses can sleep and
     /// the phone can leave the glasses' Wi-Fi network.
     func stop() {
+        watchdog?.cancel()
+        watchdog = nil
+        decoder.reset()
         sampler.finish()
         camera?.stop()
         camera = nil
@@ -211,59 +214,79 @@ final class GlassesFrameSource: ObservableObject, FrameSource {
         }.store(in: streamTokens)
         let sampler = sampler, previewGate = previewGate, work = work, busy = busy, recorder = recorder
         let background = background, decoder = decoder
+        let frameCount = frameCount
         stream.videoFramePublisher.listen { [weak self] frame in
-            if background.isSet {
-                // Locked: the SDK no longer decodes. Every frame goes to our
-                // decoder (HEVC frames depend on the ones before).
-                let sample = frame.sampleBuffer
-                decoder.queue.async {
-                    guard let image = decoder.decode(sample) else { return }
-                    let wantSample = !busy.isSet && sampler.wouldAdmit()
-                    if recorder.isActive { recorder.deliver(image) }
-                    guard wantSample, busy.trySet() else { return }
-                    work.async {
-                        defer { busy.clear() }
-                        guard let sample = sampler.admit(), let rgb = Self.rgbImage(from: image) else { return }
-                        let zooms = Self.zoomFractions.map { ($0, CameraPreprocessing.centreZoom(rgb, fraction: $0)) }
-                        sampler.yield(CameraFrame(id: sample.id, captureTime: sample.time,
-                                                  image: CameraPreprocessing.frame(from: rgb), zooms: zooms))
-                    }
+            // Every frame goes to one serial queue, in order: compressed (HEVC)
+            // frames depend on the ones before, so none may be skipped there.
+            decoder.queue.async {
+                if !background.isSet, !decoder.orientationKnown, let sdkImage = frame.makeUIImage() {
+                    // Same upright picture as the SDK's own images.
+                    decoder.orientation = sdkImage.imageOrientation
+                    decoder.orientationKnown = true
                 }
-                return
-            }
-            decoder.reset()  // in front again: the next locked period starts fresh
-            // SDK callback: keep it light. Decide first, then hand off.
-            let showPreview = previewGate.admit()
-            let wantSample = !busy.isSet && sampler.wouldAdmit()
-            let recording = recorder.isActive
-            guard showPreview || wantSample || recording, let image = frame.makeUIImage() else { return }
-            decoder.orientation = image.imageOrientation
-            if recording { recorder.deliver(image) }
-            if showPreview {
-                Task { @MainActor in self?.preview = image }
-            }
-            guard wantSample, busy.trySet() else { return }
-            work.async {
-                defer { busy.clear() }
-                guard let sample = sampler.admit(), let rgb = Self.rgbImage(from: image) else { return }
-                // The glasses' lens is wide: also look at tighter centre crops,
-                // cut from the full-resolution frame so distant exhibits keep
-                // real detail (35% of 720 px is still ~250 px > 224).
-                let zooms = Self.zoomFractions.map { ($0, CameraPreprocessing.centreZoom(rgb, fraction: $0)) }
-                sampler.yield(CameraFrame(id: sample.id, captureTime: sample.time,
-                                          image: CameraPreprocessing.frame(from: rgb), zooms: zooms))
+                guard let image = decoder.decode(frame.sampleBuffer) ?? (background.isSet ? nil : frame.makeUIImage())
+                else { return }
+                frameCount.add()
+                let showPreview = !background.isSet && previewGate.admit()
+                let wantSample = !busy.isSet && sampler.wouldAdmit()
+                if recorder.isActive { recorder.deliver(image) }
+                if showPreview {
+                    Task { @MainActor in self?.preview = image }
+                }
+                guard wantSample, busy.trySet() else { return }
+                work.async {
+                    defer { busy.clear() }
+                    guard let sample = sampler.admit(), let rgb = Self.rgbImage(from: image) else { return }
+                    // The glasses' lens is wide: also look at tighter centre crops,
+                    // cut from the full-resolution frame so distant exhibits keep
+                    // real detail (35% of 720 px is still ~250 px > 224).
+                    let zooms = Self.zoomFractions.map { ($0, CameraPreprocessing.centreZoom(rgb, fraction: $0)) }
+                    sampler.yield(CameraFrame(id: sample.id, captureTime: sample.time,
+                                              image: CameraPreprocessing.frame(from: rgb), zooms: zooms))
+                }
             }
         }.store(in: streamTokens)
     }
 
+    /// Frames turned into pictures since the stream started.
+    private let frameCount = FrameCounter()
+    private var watchdog: Task<Void, Never>?
+
     private func streamChanged(_ state: StreamState) {
         streamState = state
+        if state == .streaming, configuration.videoCodec == .hvc1 {
+            // Safety net: if no picture comes out of the compressed stream,
+            // fall back to the uncompressed one (works in front; pauses when locked).
+            let before = frameCount.value
+            watchdog?.cancel()
+            watchdog = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(8))
+                guard !Task.isCancelled, let self, self.streamState == .streaming,
+                      self.frameCount.value == before else { return }
+                self.switchToRaw()
+            }
+        }
         // `.paused` = a cap-touch tap on the glasses; frames stop until the next tap.
         if state == .stopped, camera != nil {
             camera = nil
             streamTokens.clear()
             onInterrupted?("The glasses camera stopped.")
         }
+    }
+
+    private func switchToRaw() {
+        guard let session, configuration.videoCodec == .hvc1 else { return }
+        configuration = StreamConfiguration(videoCodec: .raw, resolution: .high, frameRate: 7)
+        camera?.stop()
+        camera = nil
+        streamTokens.clear()
+        guard let camera = try? session.addCamera(config: configuration) else {
+            onInterrupted?("The glasses camera did not start.")
+            return
+        }
+        self.camera = camera
+        observe(camera.stream)
+        start()
     }
 
     private func failed(_ message: String) {
@@ -316,6 +339,14 @@ final class GlassesFrameSource: ObservableObject, FrameSource {
 }
 
 
+/// Thread-safe counter of delivered frames.
+final class FrameCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    var value: Int { lock.withLock { count } }
+    func add() { lock.withLock { count += 1 } }
+}
+
 /// Thread-safe on/off flag (read from SDK callbacks).
 final class SharedFlag: @unchecked Sendable {
     private let lock = NSLock()
@@ -324,8 +355,8 @@ final class SharedFlag: @unchecked Sendable {
     func set(_ newValue: Bool) { lock.withLock { value = newValue } }
 }
 
-/// Decodes the glasses' HEVC frames while the app is in the background, when
-/// the SDK stops decoding. Runs on its own serial queue, one frame at a time
+/// Decodes the glasses' HEVC frames (the SDK stops decoding when the phone
+/// locks, so the app always decodes them itself). Runs on its own serial queue, one frame at a time
 /// and in order. iOS takes the hardware decoder away from background apps, so
 /// a failed session is rebuilt, preferring the software decoder; until the
 /// next key frame arrives nothing comes out (about a second).
@@ -333,6 +364,7 @@ final class HEVCDecoder: @unchecked Sendable {  // used on `queue` only, except 
     let queue = DispatchQueue(label: "glasses.decode", qos: .userInitiated)
     /// Same orientation as the SDK's own images, so recognition sees the same picture.
     var orientation: UIImage.Orientation = .up
+    var orientationKnown = false
     private var session: VTDecompressionSession?
     private var format: CMFormatDescription?
     private var needsReset = false
