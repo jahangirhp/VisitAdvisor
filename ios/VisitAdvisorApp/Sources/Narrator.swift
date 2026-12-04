@@ -122,6 +122,9 @@ final class Narrator: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     private var flow: Task<Void, Never>?
     private var lastSpoken = ""
     private var lastSegment: Segment?
+    /// An object that came into view while another was being told; it is
+    /// announced when the current part ends.
+    private var waitingNext: ExhibitContent?
     /// Topics heard per exhibit (offered again only when all were heard).
     private var heard: [String: Set<String>] = [:]
     /// The options of the spoken menu that is open (numbered from 1).
@@ -154,16 +157,21 @@ final class Narrator: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
         guard mode != .off, !guidePaused else { return }
         if let last = lastAnnounced[exhibit.id], Date().timeIntervalSince(last) < Self.repeatAfter { return }
         if isBusy {
-            // Waiting for an answer to another object's menu, or a short status
-            // line: the visitor has moved on, so the new object is announced.
-            // A story being told is never cut off by a passing glance.
-            let waiting: Bool
             switch phase {
-            case .asking, .speaking: waiting = true
-            case .idle, .telling: waiting = false
+            case .telling(let id):
+                // A story is never cut off: the object now in view is named
+                // when the current part ends ("Now you are looking at …").
+                // Looking back at the object being told cancels that.
+                waitingNext = id == exhibit.id ? nil : exhibit
+                return
+            case .asking, .speaking:
+                // Waiting for an answer to another object's menu, or a short
+                // status line: the visitor has moved on, so tell the new one.
+                guard !isPaused, previous?.id != exhibit.id else { return }
+                stop()
+            case .idle:
+                break
             }
-            guard waiting, !isPaused, previous?.id != exhibit.id else { return }
-            stop()
         }
         lastAnnounced[exhibit.id] = Date()
         flow = Task { [weak self] in
@@ -327,6 +335,7 @@ final class Narrator: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
 
     func stop() {
         isPaused = false
+        waitingNext = nil
         menu = []
         flow?.cancel()
         flow = nil
@@ -369,23 +378,39 @@ final class Narrator: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     }
 
     /// "This is <name> by <creator>." + intro, then the menu (or every topic).
-    private func introduce(_ exhibit: ExhibitContent, tellAll: Bool) async {
+    private func introduce(_ exhibit: ExhibitContent, tellAll: Bool, turnedTo: Bool = false) async {
         guard !Task.isCancelled else { return }
         phase = .telling(exhibit.id)
         let creator = exhibit.creator.flatMap { $0.isEmpty ? nil : $0 }
-        var text = GuidePhrases.forLanguage(exhibit.textLanguage).thisIs(exhibit.name, creator)
+        let phrases = GuidePhrases.forLanguage(exhibit.textLanguage)
+        var text = turnedTo ? phrases.nowLooking(exhibit.name, creator) : phrases.thisIs(exhibit.name, creator)
         if let intro = exhibit.intro, !intro.isEmpty { text += " " + intro }
         await speakSegment(Segment(exhibit: exhibit, kind: .opening, text: text))
         guard !Task.isCancelled else { return }
         if tellAll {
             for topic in topics(of: exhibit) {
                 guard !Task.isCancelled else { return }
+                if await turnToWaiting(from: exhibit) { return }
                 await tell(topic, of: exhibit)
             }
+            if await turnToWaiting(from: exhibit) { return }
             if !Task.isCancelled, phase == .telling(exhibit.id) { phase = .idle; release() }
         } else {
             await ask(exhibit, options: remaining(of: exhibit), again: false)
         }
+    }
+
+    /// After a part ends: if the visitor turned to another object meanwhile,
+    /// name that one ("Now you are looking at …") instead of going on.
+    private func turnToWaiting(from exhibit: ExhibitContent) async -> Bool {
+        guard !Task.isCancelled, let next = waitingNext else { return false }
+        waitingNext = nil
+        guard next.id != exhibit.id else { return false }
+        menu = []
+        current = next
+        lastAnnounced[next.id] = Date()
+        await introduce(next, tellAll: NarratorSettings.mode == .automatic, turnedTo: true)
+        return true
     }
 
     private func reopenMenu(_ exhibit: ExhibitContent) {
@@ -401,6 +426,7 @@ final class Narrator: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     /// The spoken menu: "one, History; two, Fun facts. Which one?"
     private func ask(_ exhibit: ExhibitContent, options: [ExhibitContent.Topic], again: Bool) async {
         guard !Task.isCancelled else { return }
+        if await turnToWaiting(from: exhibit) { return }
         guard !options.isEmpty else {
             if again {
                 await speak(GuidePhrases.forLanguage(exhibit.textLanguage).everything(exhibit.name),
@@ -850,6 +876,7 @@ struct GuidePhrases {
     let code: String
     let numbers: [String]
     let thisIs: (String, String?) -> String
+    let nowLooking: (String, String?) -> String
     let youCanHear: String
     let somethingElse: String
     let whichOne: String
@@ -890,6 +917,7 @@ struct GuidePhrases {
     static let english = GuidePhrases(
         code: "en", numbers: ["One", "Two", "Three", "Four", "Five", "Six"],
         thisIs: { name, creator in "This is \(name)" + (creator.map { " by \($0)" } ?? "") + "." },
+        nowLooking: { name, creator in "Now you are looking at \(name)" + (creator.map { " by \($0)" } ?? "") + "." },
         youCanHear: "You can hear about: ", somethingElse: "Would you like to hear something else? ",
         whichOne: "Which one?",
         wouldYouLike: { label, again in again ? "Would you also like to hear the \(label.lowercased())?" : "Would you like to hear the \(label.lowercased())?" },
@@ -905,6 +933,7 @@ struct GuidePhrases {
     static let dutch = GuidePhrases(
         code: "nl", numbers: ["Eén", "Twee", "Drie", "Vier", "Vijf", "Zes"],
         thisIs: { name, creator in "Dit is \(name)" + (creator.map { " van \($0)" } ?? "") + "." },
+        nowLooking: { name, creator in "Nu kijk je naar \(name)" + (creator.map { " van \($0)" } ?? "") + "." },
         youCanHear: "Je kunt luisteren naar: ", somethingElse: "Wil je nog iets anders horen? ",
         whichOne: "Welke wil je?",
         wouldYouLike: { label, again in again ? "Wil je ook \(label.lowercased()) horen?" : "Wil je \(label.lowercased()) horen?" },
@@ -920,6 +949,7 @@ struct GuidePhrases {
     static let german = GuidePhrases(
         code: "de", numbers: ["Eins", "Zwei", "Drei", "Vier", "Fünf", "Sechs"],
         thisIs: { name, creator in "Das ist \(name)" + (creator.map { " von \($0)" } ?? "") + "." },
+        nowLooking: { name, creator in "Jetzt sehen Sie \(name)" + (creator.map { " von \($0)" } ?? "") + "." },
         youCanHear: "Sie können hören: ", somethingElse: "Möchten Sie noch etwas anderes hören? ",
         whichOne: "Was möchten Sie hören?",
         wouldYouLike: { label, again in again ? "Möchten Sie auch \(label) hören?" : "Möchten Sie \(label) hören?" },
@@ -935,6 +965,7 @@ struct GuidePhrases {
     static let french = GuidePhrases(
         code: "fr", numbers: ["Un", "Deux", "Trois", "Quatre", "Cinq", "Six"],
         thisIs: { name, creator in "Voici \(name)" + (creator.map { ", de \($0)" } ?? "") + "." },
+        nowLooking: { name, creator in "Vous regardez maintenant \(name)" + (creator.map { ", de \($0)" } ?? "") + "." },
         youCanHear: "Vous pouvez écouter : ", somethingElse: "Voulez-vous écouter autre chose ? ",
         whichOne: "Lequel choisissez-vous ?",
         wouldYouLike: { label, again in again ? "Voulez-vous aussi écouter : \(label.lowercased()) ?" : "Voulez-vous écouter : \(label.lowercased()) ?" },
