@@ -61,6 +61,23 @@ final class NaturalSpeechPlayer: @unchecked Sendable {  // used from the narrato
     private let player = AVAudioPlayerNode()
     private let format = AVAudioFormat(standardFormatWithSampleRate: Phonon.sampleRate, channels: 1)!
     private var attached = false
+    private var configurationObserver: NSObjectProtocol?
+
+    init() {
+        // A route or session change (glasses connecting, the microphone
+        // starting) stops the engine and drops what it was playing: start it
+        // again so the guide never waits for audio that will not come.
+        configurationObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
+        ) { [weak self] _ in
+            guard let self, self.attached else { return }
+            try? self.engine.start()
+        }
+    }
+
+    deinit {
+        if let configurationObserver { NotificationCenter.default.removeObserver(configurationObserver) }
+    }
 
     func speak(_ text: String, voice: String) async throws {
         if !attached {
@@ -73,13 +90,18 @@ final class NaturalSpeechPlayer: @unchecked Sendable {  // used from the narrato
         player.play()
         let node = player
         let format = format
+        let total = SampleCount()
         try await tts.speak(text) { samples in
             guard !samples.isEmpty, let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(samples.count)) else { return }
             buffer.frameLength = AVAudioFrameCount(samples.count)
             samples.withUnsafeBufferPointer { buffer.floatChannelData![0].update(from: $0.baseAddress!, count: samples.count) }
             node.scheduleBuffer(buffer)
+            total.add(samples.count)
         }
         try Task.checkCancellation()
+        // Never wait longer than the speech itself (plus a margin): if audio
+        // was interrupted, the guide carries on instead of hanging silently.
+        let longest = Double(total.value) / Phonon.sampleRate + 2
         // Buffers play in order: a short silence queued last finishes when all have played.
         let (finished, signal) = AsyncStream<Void>.makeStream()
         if let marker = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 240) {
@@ -89,7 +111,12 @@ final class NaturalSpeechPlayer: @unchecked Sendable {  // used from the narrato
         } else {
             signal.finish()
         }
-        for await _ in finished {}
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { for await _ in finished {} }
+            group.addTask { try? await Task.sleep(for: .seconds(longest)) }
+            await group.next()
+            group.cancelAll()
+        }
         try Task.checkCancellation()
     }
 
@@ -101,4 +128,12 @@ final class NaturalSpeechPlayer: @unchecked Sendable {  // used from the narrato
     func pause() { if player.isPlaying { player.pause() } }
 
     func resume() { if engine.isRunning, !player.isPlaying { player.play() } }
+}
+
+/// Samples scheduled so far (added from Phonon's callback thread).
+private final class SampleCount: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    var value: Int { lock.withLock { count } }
+    func add(_ more: Int) { lock.withLock { count += more } }
 }

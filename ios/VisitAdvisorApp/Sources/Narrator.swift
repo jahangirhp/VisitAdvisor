@@ -133,8 +133,9 @@ final class Narrator: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     /// commands run; otherwise the narrator activates playback itself.
     var voiceSessionActive = false
 
-    /// Same exhibit is not announced again within this time.
-    static let repeatAfter: TimeInterval = 300
+    /// Same exhibit is not announced again within this time (looking away
+    /// and back soon after does not repeat it; "tell me more" always works).
+    static let repeatAfter: TimeInterval = 90
 
     override init() {
         super.init()
@@ -146,10 +147,23 @@ final class Narrator: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     // MARK: Events
 
     func exhibitRecognised(_ exhibit: ExhibitContent) {
+        let previous = current
         current = exhibit
         let mode = NarratorSettings.mode
-        guard mode != .off, !guidePaused, !isBusy else { return }
+        guard mode != .off, !guidePaused else { return }
         if let last = lastAnnounced[exhibit.id], Date().timeIntervalSince(last) < Self.repeatAfter { return }
+        if isBusy {
+            // Waiting for an answer to another object's menu, or a short status
+            // line: the visitor has moved on, so the new object is announced.
+            // A story being told is never cut off by a passing glance.
+            let waiting: Bool
+            switch phase {
+            case .asking, .speaking: waiting = true
+            case .idle, .telling: waiting = false
+            }
+            guard waiting, !isPaused, previous?.id != exhibit.id else { return }
+            stop()
+        }
         lastAnnounced[exhibit.id] = Date()
         flow = Task { [weak self] in
             guard let self else { return }

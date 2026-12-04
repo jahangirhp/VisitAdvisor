@@ -1,9 +1,11 @@
 import Accelerate
 import CoreGraphics
+import CoreMedia
 import Foundation
 import MWDATCamera
 import MWDATCore
 import UIKit
+import VideoToolbox
 import VisitAdvisorKit
 
 /// Ray-Ban Meta camera as a recognition frame source (Meta Wearables DAT).
@@ -57,10 +59,41 @@ final class GlassesFrameSource: ObservableObject, FrameSource {
 
     init(link: GlassesLink) {
         self.link = link
-        // 720x1280 raw frames at 7 fps: recognition samples 5 per second, so a
-        // faster stream would only cost glasses battery, heat and Wi-Fi. On a
-        // weak link the SDK lowers resolution first.
-        self.configuration = StreamConfiguration(videoCodec: .raw, resolution: .high, frameRate: 7)
+        // 720x1280 at 7 fps: recognition samples 5 per second, so a faster
+        // stream would only cost glasses battery and heat. HEVC, not raw: the
+        // SDK pauses a raw stream as soon as the phone locks ("Paused — tap
+        // the glasses"), while HEVC keeps streaming in the background. The SDK
+        // decodes it in the foreground; when locked we decode it ourselves.
+        self.configuration = StreamConfiguration(videoCodec: .hvc1, resolution: .high, frameRate: 7)
+        let center = NotificationCenter.default
+        lifecycle = [
+            center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in self?.background.set(true) }
+            },
+            center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in
+                    self?.background.set(false)
+                    self?.resumeIfPaused()
+                }
+            },
+        ]
+    }
+
+    deinit {
+        lifecycle.forEach(NotificationCenter.default.removeObserver)
+    }
+
+    /// The app is in the background (phone locked): frames are decoded here.
+    private let background = SharedFlag()
+    private let decoder = HEVCDecoder()
+    nonisolated(unsafe) private var lifecycle: [NSObjectProtocol] = []
+
+    /// A paused stream or session (phone was locked with an older stream, a
+    /// tap on the glasses, a brief glasses hiccup) starts again by itself when
+    /// the app is back in front, and from the Resume button.
+    func resumeIfPaused() {
+        if session?.state == .paused { session?.resume() }
+        if streamState == .paused, let camera { camera.stream.start() }
     }
 
     func prepare() async throws {
@@ -152,6 +185,10 @@ final class GlassesFrameSource: ObservableObject, FrameSource {
 
     private func sessionChanged(_ state: DeviceSessionState) {
         sessionState = state
+        if state == .paused, !background.isSet {
+            // Not a visitor action: keep the guide running.
+            session?.resume()
+        }
         if state == .stopped, session != nil {
             stop()
             onInterrupted?("The glasses disconnected.")
@@ -173,12 +210,34 @@ final class GlassesFrameSource: ObservableObject, FrameSource {
             Task { @MainActor in self?.failed(error.localizedDescription) }
         }.store(in: streamTokens)
         let sampler = sampler, previewGate = previewGate, work = work, busy = busy, recorder = recorder
+        let background = background, decoder = decoder
         stream.videoFramePublisher.listen { [weak self] frame in
+            if background.isSet {
+                // Locked: the SDK no longer decodes. Every frame goes to our
+                // decoder (HEVC frames depend on the ones before).
+                let sample = frame.sampleBuffer
+                decoder.queue.async {
+                    guard let image = decoder.decode(sample) else { return }
+                    let wantSample = !busy.isSet && sampler.wouldAdmit()
+                    if recorder.isActive { recorder.deliver(image) }
+                    guard wantSample, busy.trySet() else { return }
+                    work.async {
+                        defer { busy.clear() }
+                        guard let sample = sampler.admit(), let rgb = Self.rgbImage(from: image) else { return }
+                        let zooms = Self.zoomFractions.map { ($0, CameraPreprocessing.centreZoom(rgb, fraction: $0)) }
+                        sampler.yield(CameraFrame(id: sample.id, captureTime: sample.time,
+                                                  image: CameraPreprocessing.frame(from: rgb), zooms: zooms))
+                    }
+                }
+                return
+            }
+            decoder.reset()  // in front again: the next locked period starts fresh
             // SDK callback: keep it light. Decide first, then hand off.
             let showPreview = previewGate.admit()
             let wantSample = !busy.isSet && sampler.wouldAdmit()
             let recording = recorder.isActive
             guard showPreview || wantSample || recording, let image = frame.makeUIImage() else { return }
+            decoder.orientation = image.imageOrientation
             if recording { recorder.deliver(image) }
             if showPreview {
                 Task { @MainActor in self?.preview = image }
@@ -253,5 +312,96 @@ final class GlassesFrameSource: ObservableObject, FrameSource {
         }
         guard status == kvImageNoError else { return nil }
         return RGBImage(width: width, height: height, pixels: pixels)
+    }
+}
+
+
+/// Thread-safe on/off flag (read from SDK callbacks).
+final class SharedFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+    var isSet: Bool { lock.withLock { value } }
+    func set(_ newValue: Bool) { lock.withLock { value = newValue } }
+}
+
+/// Decodes the glasses' HEVC frames while the app is in the background, when
+/// the SDK stops decoding. Runs on its own serial queue, one frame at a time
+/// and in order. iOS takes the hardware decoder away from background apps, so
+/// a failed session is rebuilt, preferring the software decoder; until the
+/// next key frame arrives nothing comes out (about a second).
+final class HEVCDecoder: @unchecked Sendable {  // used on `queue` only, except `reset`/`orientation`
+    let queue = DispatchQueue(label: "glasses.decode", qos: .userInitiated)
+    /// Same orientation as the SDK's own images, so recognition sees the same picture.
+    var orientation: UIImage.Orientation = .up
+    private var session: VTDecompressionSession?
+    private var format: CMFormatDescription?
+    private var needsReset = false
+    private let lock = NSLock()
+
+    func reset() { lock.withLock { needsReset = true } }
+
+    func decode(_ sample: CMSampleBuffer) -> UIImage? {
+        if lock.withLock({ defer { needsReset = false }; return needsReset }) { invalidate() }
+        // A stream that is not compressed already carries the picture.
+        let pixels: CVPixelBuffer
+        if let image = CMSampleBufferGetImageBuffer(sample) {
+            pixels = image
+        } else {
+            guard let decoded = decompress(sample) else { return nil }
+            pixels = decoded
+        }
+        var image: CGImage?
+        VTCreateCGImageFromCVPixelBuffer(pixels, options: nil, imageOut: &image)
+        return image.map { UIImage(cgImage: $0, scale: 1, orientation: orientation) }
+    }
+
+    private func decompress(_ sample: CMSampleBuffer) -> CVPixelBuffer? {
+        guard let description = CMSampleBufferGetFormatDescription(sample) else { return nil }
+        if session == nil || format.map({ !CMFormatDescriptionEqual($0, otherFormatDescription: description) }) ?? true {
+            makeSession(description)
+        }
+        guard let session else { return nil }
+        var output: CVPixelBuffer?
+        let status = VTDecompressionSessionDecodeFrame(session, sampleBuffer: sample, flags: [], infoFlagsOut: nil) {
+            status, _, imageBuffer, _, _ in
+            if status == noErr { output = imageBuffer }
+        }
+        if status == kVTInvalidSessionErr || status == kVTVideoDecoderMalfunctionErr
+            || status == kVTVideoDecoderNotAvailableNowErr {
+            invalidate()  // rebuilt on the next frame
+        }
+        return output
+    }
+
+    private func makeSession(_ description: CMFormatDescription) {
+        invalidate()
+        let attributes: [CFString: Any] = [
+            kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferIOSurfacePropertiesKey: [String: Any](),
+        ]
+        // Software decoding: allowed in the background, and 7 frames a second
+        // of 720p is light work.
+        let specification: [String: Any] = ["EnableHardwareAcceleratedVideoDecoder": false]
+        var created: VTDecompressionSession?
+        var status = VTDecompressionSessionCreate(
+            allocator: nil, formatDescription: description,
+            decoderSpecification: specification as CFDictionary,
+            imageBufferAttributes: attributes as CFDictionary,
+            outputCallback: nil, decompressionSessionOut: &created)
+        if status != noErr {
+            status = VTDecompressionSessionCreate(
+                allocator: nil, formatDescription: description, decoderSpecification: nil,
+                imageBufferAttributes: attributes as CFDictionary,
+                outputCallback: nil, decompressionSessionOut: &created)
+        }
+        guard status == noErr, let created else { return }
+        session = created
+        format = description
+    }
+
+    private func invalidate() {
+        if let session { VTDecompressionSessionInvalidate(session) }
+        session = nil
+        format = nil
     }
 }
