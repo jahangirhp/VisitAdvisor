@@ -320,27 +320,16 @@ struct ObjectContentSections: View {
                     if content.edited { Text("· edited").font(.caption).foregroundStyle(.secondary) }
                     Spacer()
                     if !content.approved {
-                        Button("Approve") {
-                            if translateOnApprove {
-                                // Approve the English, then translate and approve the other
-                                // languages in one go (about a minute).
-                                translateError = nil
-                                run("Approving and translating… about a minute") {
-                                    let approved = try await api.approveContent(venue: venueID, object: objectID)
-                                    do {
-                                        return try await api.translate(venue: venueID, object: objectID, approve: true)
-                                    } catch {
-                                        translateError = "English approved, but translating failed: \(error.localizedDescription)"
-                                        return approved
-                                    }
-                                }
-                            } else {
-                                run("Approving…") { try await api.approveContent(venue: venueID, object: objectID) }
-                            }
+                        if working != nil {
+                            ProgressView()
+                        } else {
+                            Button("Approve", action: approve)
+                                .buttonStyle(.borderedProminent)
                         }
-                        .buttonStyle(.borderedProminent)
                     }
                 }
+                // Feedback right here, not only at the top of the page.
+                if let working { HStack { ProgressView(); Text(working).font(.caption) } }
             } header: {
                 Text("Visitor text")
             } footer: {
@@ -568,6 +557,33 @@ struct ObjectContentSections: View {
             let fresh = try await api.addSource(venue: venueID, object: objectID, url: address)
             sourceURL = ""
             return fresh
+        }
+    }
+
+    /// Approves the English at once (one quick call), then translates and
+    /// approves the other languages while the page already shows "Approved".
+    private func approve() {
+        guard working == nil else { return }
+        working = "Approving…"
+        error = nil
+        translateError = nil
+        Task {
+            do {
+                state = try await api.approveContent(venue: venueID, object: objectID)
+            } catch {
+                self.error = error.localizedDescription
+                working = nil
+                return
+            }
+            if translateOnApprove {
+                working = "Translating to Dutch, German and French…"
+                do {
+                    state = try await api.translate(venue: venueID, object: objectID, approve: true)
+                } catch {
+                    translateError = "Approved. Translating failed: \(error.localizedDescription)"
+                }
+            }
+            working = nil
         }
     }
 
@@ -867,10 +883,14 @@ struct TranslationView: View {
                         if translation.edited { Text("· edited").font(.caption).foregroundStyle(.secondary) }
                         Spacer()
                         if translation.status == "unreviewed" {
-                            Button("Approve") {
-                                run("Approving…") { try await api.approveTranslation(venue: venueID, object: objectID, language: language.code) }
+                            if working != nil {
+                                ProgressView()
+                            } else {
+                                Button("Approve") {
+                                    run("Approving…") { try await api.approveTranslation(venue: venueID, object: objectID, language: language.code) }
+                                }
+                                .buttonStyle(.borderedProminent)
                             }
-                            .buttonStyle(.borderedProminent)
                         }
                     }
                     if translation.status == "outdated" {
