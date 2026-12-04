@@ -130,7 +130,7 @@ struct VenueView: View {
                 }
             } footer: {
                 if case .downloading = state {
-                    Text("Scanning starts after the download finishes. Recognition then works offline, so download before connecting the glasses (they take over the iPhone's Wi-Fi while streaming).")
+                    Text("Download first; it then works offline.")
                 }
             }
         }
@@ -645,7 +645,7 @@ struct GlassesSettingsView: View {
                     Button("Connect Ray-Ban Meta glasses") { glasses.connect() }
                 }
             } footer: {
-                Text("Opens the Meta AI app to approve VisitAdvisor. The glasses need firmware v20 or later, and Developer Mode must be on in Meta AI while VisitAdvisor is in testing. Camera frames are recognized on this iPhone and are not uploaded or stored.")
+                Text("Opens Meta AI to approve. Images stay on this iPhone.")
             }
             #if DEBUG
             Section("Development") {

@@ -624,7 +624,7 @@ struct NarratorSettingsView: View {
                 Toggle("Voice commands", isOn: $voiceAnswer)
             } footer: {
                 Text(mode == .ask
-                     ? "Names the object and offers its topics. Answer by voice; say “help” for all commands."
+                     ? "Names the object and offers its topics."
                      : mode == .automatic
                      ? "Tells everything about the object without asking."
                      : "Objects are shown on screen only.")
@@ -636,8 +636,7 @@ struct NarratorSettingsView: View {
                 Text("Questions")
             } footer: {
                 Text(!voiceAnswer ? "Needs voice commands."
-                     : "Ask questions like “Who made this?”. Answers come from the venue's approved texts, offline. "
-                        + QuestionAnswering.onDeviceModelStatus)
+                     : "Ask things like “Who made this?”")
             }
             Section {
                 Picker("Guide language", selection: $language) {
@@ -683,11 +682,11 @@ struct NarratorSettingsView: View {
                 Text("Voice")
             } footer: {
                 if usesAI {
-                    Text("Natural AI voice: built into the app, works offline and speaks at its own natural pace. Choosing a voice plays a sample.")
+                    Text("Works offline.")
                 } else if !allVoices.isEmpty, !voices.contains(where: { $0.quality == .premium }) {
-                    Text("Choosing a voice plays a sample. Tip: download a Premium voice in iPhone Settings › Accessibility › Spoken Content › Voices.")
+                    Text("Tip: download a Premium voice in iPhone Settings › Accessibility › Spoken Content.")
                 } else {
-                    Text("Choosing a voice plays a sample. “Best available” picks the most natural installed voice.")
+                    Text("“Best available” picks the most natural voice.")
                 }
             }
         }

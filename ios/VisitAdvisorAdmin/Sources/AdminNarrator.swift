@@ -26,7 +26,7 @@ enum GuideTestContent {
         } else if !approved {
             notes.append(includeDrafts
                          ? "Playing the unapproved draft. Visitors don't hear it until you approve it."
-                         : "The text is not approved yet, so visitors hear the name and the short description only. Turn on “Play the draft” to hear it, or approve it.")
+                         : "Not approved yet: visitors hear only the name and description.")
         }
         if let sections {
             if sections.topics.isEmpty {
@@ -52,10 +52,10 @@ enum GuideTestContent {
                 let unused = sections.topics.filter { !keys.contains($0.key) && !$0.text.isEmpty }
                     .map { $0.key.replacingOccurrences(of: "_", with: " ").capitalized }
                 if !missing.isEmpty {
-                    notes.append("Not written for this object, so not offered: \(ListFormatter.localizedString(byJoining: missing)). Use Rewrite with AI on the object's Content to write them.")
+                    notes.append("Not written yet: \(ListFormatter.localizedString(byJoining: missing)).")
                 }
                 if !unused.isEmpty {
-                    notes.append("Written under topics the venue no longer has, so visitors don't hear them: \(ListFormatter.localizedString(byJoining: unused)).")
+                    notes.append("Old topics, not spoken: \(ListFormatter.localizedString(byJoining: unused)).")
                 }
             }
         }
@@ -240,7 +240,7 @@ struct ObjectDetailsFields: View {
                 if let status { Text(status).font(.caption2).textCase(nil) }
             }
         } footer: {
-            Text("Tap a field to change it; it saves by itself. Your own facts help the AI find the right web pages and are shown under the name. The guide speaks the approved Content below; it reads the description only if there is none.")
+            Text("Saves by itself.")
         }
     }
 

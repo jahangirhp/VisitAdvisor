@@ -105,8 +105,8 @@ struct DeleteVenueView: View {
         NavigationStack {
             Form {
                 Section {
-                    Text("“\(venue.name)” and all its objects will disappear from the admin app, the visitor app and offline downloads. Phones that already downloaded it stop getting updates.")
-                    Text("The data is kept on the server and the deletion is recorded with your name, so it can be restored.")
+                    Text("“\(venue.name)” and its objects disappear from both apps.")
+                    Text("It can be restored later.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Section {
@@ -208,7 +208,7 @@ struct RenameVenueView: View {
                     TextField("City (optional)", text: $city)
                         .textInputAutocapitalization(.words)
                 } footer: {
-                    Text("Only the name changes: objects, photos and recognition stay. Visitors see the new name with the venue's next download.")
+                    Text("Objects and photos stay the same.")
                 }
                 if let error { Text(error).foregroundStyle(.red) }
             }
@@ -334,7 +334,7 @@ struct ObjectsView: View {
                     Label("Ready: \(package.exhibitCount) objects, \(package.viewCount) photos, \(ByteCountFormatter.string(fromByteCount: Int64(package.totalBytes), countStyle: .file))",
                           systemImage: "checkmark.circle.fill")
                         .font(.caption).foregroundStyle(.green)
-                    Text("Version \(package.packageVersion.prefix(12)). Visitors get it the next time they open this venue.")
+                    Text("Visitors get it on their next visit.")
                         .font(.caption2).foregroundStyle(.secondary)
                 }
                 if let packageError {
@@ -343,7 +343,7 @@ struct ObjectsView: View {
             } header: {
                 Text("Offline download")
             } footer: {
-                Text("Builds the visitor app's download from the current photos. Run it after adding or changing photos.")
+                Text("Run after changing photos or texts.")
             }
             Toggle("Only objects needing photos", isOn: $showGaps)
             ForEach(shown) { object in
@@ -511,7 +511,7 @@ struct NewObjectView: View {
                 } header: {
                     Text("Label")
                 } footer: {
-                    Text("Start here: the name, maker, year and type are filled in from the label. Check them before saving.")
+                    Text("Filled in from the label. Check before saving.")
                 }
                 Section {
                     field("Name", text: $name, key: "name")
@@ -530,7 +530,7 @@ struct NewObjectView: View {
                 Section {
                     Toggle(isOn: $writeWithAI) { Label("Write content with AI", systemImage: "sparkles") }
                 } footer: {
-                    Text("After the photos, AI uses the label, finds web pages about this object and drafts the visitor text. You approve it on the object page.")
+                    Text("AI drafts the visitor text; you approve it.")
                 }
                 if let error { Text(error).foregroundStyle(.red) }
             }
@@ -876,7 +876,7 @@ struct ObjectDetailView: View {
         let photos = detail.photos.filter { !$0.isDisabled }
         let angles = Set(photos.compactMap { $0.countedAngle?.lowercased() })
         guard angles.count < 2, !photos.isEmpty else { return nil }
-        return "Visitors' phones won't suggest this 3D object yet: it needs at least two photos with confirmed, different angles (\(angles.count) now). Tap “Confirm: taken from …” on photos that really show that side."
+        return "Not recognisable yet: confirm 2 different angles (\(angles.count) now)."
     }
 
     private func confirmAngle(_ photo: AdminPhoto, _ confirmed: Bool) async {
