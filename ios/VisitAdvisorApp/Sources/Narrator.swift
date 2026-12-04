@@ -133,9 +133,10 @@ final class Narrator: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     /// commands run; otherwise the narrator activates playback itself.
     var voiceSessionActive = false
 
-    /// Same exhibit is not announced again within this time (looking away
-    /// and back soon after does not repeat it; "tell me more" always works).
-    static let repeatAfter: TimeInterval = 90
+    /// Only guards against the same detection arriving twice: an object seen
+    /// again after looking away is always told again (the recognition side
+    /// waits until it was really out of view, see `RecognitionViewModel`).
+    static let repeatAfter: TimeInterval = 3
 
     override init() {
         super.init()

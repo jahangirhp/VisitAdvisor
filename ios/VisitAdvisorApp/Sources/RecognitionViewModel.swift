@@ -25,6 +25,10 @@ final class RecognitionViewModel: ObservableObject {
     /// Called once each time a new exhibit becomes the visible result.
     var onNewExhibit: (@MainActor (ExhibitContent) -> Void)?
     private var announcedID: String?
+    /// When the announced object left the view (ms, uptime).
+    private var announcedAway: Double?
+    /// Out of view this long before the same object is announced again.
+    static let awayBeforeRepeat: Double = 2500
     @Published var compute: ComputeProfile = .automatic
     @Published var searchProfile: SearchProfile = .accelerate
 
@@ -212,11 +216,18 @@ final class RecognitionViewModel: ObservableObject {
         } else {
             state = result.decision == .ambiguous ? .ambiguous : .searching
         }
-        if let id = currentExhibitID, id != announcedID, let content = content(for: id) {
-            announcedID = id
-            onNewExhibit?(content)
-        } else if currentExhibitID == nil {
-            announcedID = nil
+        if let id = currentExhibitID {
+            announcedAway = nil
+            if id != announcedID, let content = content(for: id) {
+                announcedID = id
+                onNewExhibit?(content)
+            }
+        } else if announcedID != nil {
+            // Seen again after being out of view for a moment: told again. A
+            // frame or two without a match (a flicker) does not count.
+            let away = announcedAway ?? now
+            announcedAway = away
+            if now - away >= Self.awayBeforeRepeat { announcedID = nil; announcedAway = nil }
         }
         alsoInView = result.alsoInView.map(\.exhibitID).filter { $0 != currentExhibitID }
     }
